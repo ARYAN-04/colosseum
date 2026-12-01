@@ -21,7 +21,16 @@ if (build.exitCode !== 0) {
 }
 
 const goProcess = Bun.spawn(
-  ['go', '-C', 'server', 'run', '.', '-dist', '../apps/play/dist'],
+  [
+    'go',
+    '-C',
+    'server',
+    'run',
+    '.',
+    '-dist',
+    '../apps/play/dist',
+    ...process.argv.slice(2),
+  ],
   {
     cwd: root,
     stdin: 'inherit',
