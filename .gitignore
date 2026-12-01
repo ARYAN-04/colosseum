@@ -5,3 +5,5 @@ bin/
 .DS_Store
 *.log
 AGENTS.md
+OPUS_GAME_PROMPT.md
+.pnpm-store/

@@ -26,6 +26,8 @@ export const BTN_JUMP = 1 << 0;
 export const BTN_ATTACK = 1 << 1;
 export const BTN_GUARD = 1 << 2;
 export const BTN_START = 1 << 3;
+export const BTN_DASH = 1 << 4;
+export const BTN_THROW = 1 << 5;
 
 const clampAxis = (v: number): number => (v < -1 ? -1 : v > 1 ? 1 : v);
 const quantize = (v: number): number => Math.round(clampAxis(v) * 127);
@@ -59,6 +61,27 @@ export function decodeInput(data: ArrayBuffer | ArrayBufferView): InputFrame {
     aimX: dequantize(view.getInt8(6)),
     aimY: dequantize(view.getInt8(7)),
   };
+}
+
+export function normalizeInput(frame: InputFrame): InputFrame {
+  return {
+    seq: frame.seq & 0xffff,
+    buttons: frame.buttons & 0xffff,
+    moveX: dequantize(quantize(frame.moveX)),
+    moveY: dequantize(quantize(frame.moveY)),
+    aimX: dequantize(quantize(frame.aimX)),
+    aimY: dequantize(quantize(frame.aimY)),
+  };
+}
+
+export function inputsEqual(a: InputFrame, b: InputFrame): boolean {
+  return (
+    (a.buttons & 0xffff) === (b.buttons & 0xffff) &&
+    quantize(a.moveX) === quantize(b.moveX) &&
+    quantize(a.moveY) === quantize(b.moveY) &&
+    quantize(a.aimX) === quantize(b.aimX) &&
+    quantize(a.aimY) === quantize(b.aimY)
+  );
 }
 
 export function neutralInput(seq = 0, buttons = 0): InputFrame {

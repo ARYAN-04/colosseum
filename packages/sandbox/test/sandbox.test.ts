@@ -2,27 +2,44 @@ import { describe, expect, test } from 'bun:test';
 import type { GameModule, InitContext, TickContext } from '../src/types';
 import {
   BTN_ATTACK,
+  BTN_DASH,
   BTN_GUARD,
   BTN_JUMP,
+  BTN_THROW,
   decodeInput,
   encodeInput,
   hasButton,
+  inputsEqual,
   neutralInput,
   type InputFrame,
 } from '../src/input';
+import { dacos, dasin, datan, datan2, dcos, dsin, PI } from '../src/math';
 import { SeededRng } from '../src/rng';
+import { RollbackSession } from '../src/rollback';
 import { loadRapier, Simulation } from '../src/simulation';
 import { hashValue } from '../src/hash';
 
 interface BallState {
-  ball: number;
+  balls: Record<number, number>;
   ground: number;
   frames: number;
   impulses: number;
 }
 
-class BallGame implements GameModule<BallState> {
+class MultiBallGame implements GameModule<BallState> {
   readonly name = 'ball-probe';
+
+  private spawnBall(
+    rapier: InitContext['rapier'],
+    world: InitContext['world'],
+    seat: number,
+  ): number {
+    const ball = world.createRigidBody(
+      rapier.RigidBodyDesc.dynamic().setTranslation((seat % 5) * 1.5 - 3, 3),
+    );
+    world.createCollider(rapier.ColliderDesc.ball(0.4), ball);
+    return ball.handle;
+  }
 
   init(ctx: InitContext): BallState {
     const ground = ctx.world.createRigidBody(
@@ -33,21 +50,41 @@ class BallGame implements GameModule<BallState> {
       ground,
     );
 
-    const ball = ctx.world.createRigidBody(
-      ctx.rapier.RigidBodyDesc.dynamic().setTranslation(0, 3),
-    );
-    ctx.world.createCollider(ctx.rapier.ColliderDesc.ball(0.4), ball);
+    const balls: Record<number, number> = {};
+    for (const entry of ctx.roster) {
+      balls[entry.seat] = this.spawnBall(ctx.rapier, ctx.world, entry.seat);
+    }
 
-    return { ball: ball.handle, ground: ground.handle, frames: 0, impulses: 0 };
+    return { balls, ground: ground.handle, frames: 0, impulses: 0 };
   }
 
   tick(ctx: TickContext<BallState>): void {
-    const body = ctx.world.getRigidBody(ctx.state.ball);
-    if (!body) return;
-    const input = ctx.inputs[0] ?? neutralInput();
-    if (input.moveX !== 0) {
-      body.applyImpulse({ x: input.moveX * 0.05, y: 0 }, true);
-      ctx.state.impulses += 1;
+    for (const event of ctx.seatEvents) {
+      if (event.type === 'join' && ctx.state.balls[event.seat] === undefined) {
+        ctx.state.balls[event.seat] = this.spawnBall(
+          ctx.rapier,
+          ctx.world,
+          event.seat,
+        );
+      } else if (event.type === 'leave') {
+        const handle = ctx.state.balls[event.seat];
+        if (handle !== undefined) {
+          const body = ctx.world.getRigidBody(handle);
+          if (body) ctx.world.removeRigidBody(body);
+          delete ctx.state.balls[event.seat];
+        }
+      }
+    }
+
+    for (const seatInput of ctx.seatInputs) {
+      const handle = ctx.state.balls[seatInput.seat];
+      if (handle === undefined) continue;
+      const body = ctx.world.getRigidBody(handle);
+      if (!body) continue;
+      if (seatInput.frame.moveX !== 0) {
+        body.applyImpulse({ x: seatInput.frame.moveX * 0.05, y: 0 }, true);
+        ctx.state.impulses += 1;
+      }
     }
     ctx.state.frames += 1;
   }
@@ -64,19 +101,27 @@ const frame = (seq: number, moveX = 0, buttons = 0): InputFrame => ({
   aimY: 0,
 });
 
-async function makeSim(seed = 7, history = 450): Promise<Simulation<BallState>> {
+async function makeSim(
+  seed = 7,
+  history = 450,
+  seats = 1,
+): Promise<Simulation<BallState>> {
   const rapier = await loadRapier();
   return new Simulation<BallState>({
     rapier,
-    module: new BallGame(),
-    seats: 1,
+    module: new MultiBallGame(),
+    seats,
     seed,
     history,
   });
 }
 
 const inputs: InputFrame[] = Array.from({ length: 400 }, (_, i) =>
-  frame(i, i % 37 === 0 ? 1 : i % 53 === 0 ? -0.6 : 0, i % 11 === 0 ? BTN_ATTACK : 0),
+  frame(
+    i,
+    i % 37 === 0 ? 1 : i % 53 === 0 ? -0.6 : 0,
+    i % 11 === 0 ? BTN_ATTACK : 0,
+  ),
 );
 
 describe('Simulation determinism', () => {
@@ -130,6 +175,55 @@ describe('Simulation determinism', () => {
     a.destroy();
     b.destroy();
   });
+
+  test('supports unbounded dynamic seat join/leave and snapshot transfer', async () => {
+    const a = await makeSim(99, 200, 0);
+    const b = await makeSim(99, 200, 0);
+
+    // Join sparse seat IDs well beyond 2 (e.g. seats 0, 5, 17).
+    a.step(new Map(), [
+      { type: 'join', seat: 17, kind: 'human', label: 'P18' },
+      { type: 'join', seat: 0, kind: 'human', label: 'P1' },
+      { type: 'join', seat: 5, kind: 'bot', label: 'BOT' },
+    ]);
+    b.step(new Map(), [
+      { type: 'join', seat: 5, kind: 'bot', label: 'BOT' },
+      { type: 'join', seat: 0, kind: 'human', label: 'P1' },
+      { type: 'join', seat: 17, kind: 'human', label: 'P18' },
+    ]);
+
+    expect(a.roster.map((r) => r.seat)).toEqual([0, 5, 17]);
+    expect(a.hash()).toBe(b.hash());
+
+    for (let i = 0; i < 60; i++) {
+      const m = new Map<number, InputFrame>([
+        [0, frame(i, 0.5)],
+        [17, frame(i, -0.5)],
+      ]);
+      a.step(m);
+      b.step(m);
+    }
+    expect(a.hash()).toBe(b.hash());
+
+    // Transfer snapshot to a third late-joining node.
+    const c = await makeSim(1, 200, 0);
+    c.importSnapshot(a.exportSnapshot());
+    expect(c.tick).toBe(a.tick);
+    expect(c.hash()).toBe(a.hash());
+
+    // Leave seat 5 on all nodes and continue.
+    for (const node of [a, b, c]) {
+      node.step(new Map(), [
+        { type: 'leave', seat: 5, kind: 'bot', label: 'BOT' },
+      ]);
+    }
+    expect(a.roster.map((r) => r.seat)).toEqual([0, 17]);
+    expect(a.hash()).toBe(c.hash());
+
+    a.destroy();
+    b.destroy();
+    c.destroy();
+  });
 });
 
 describe('rollback', () => {
@@ -168,13 +262,90 @@ describe('rollback', () => {
     expect(() => sim.rewind(0)).toThrow();
     sim.destroy();
   });
+
+  test('RollbackSession converges two laptops with delayed inputs and drop-in join', async () => {
+    const simA = await makeSim(42, 300, 2);
+    const simB = await makeSim(42, 300, 2);
+    const nodeA = new RollbackSession(simA);
+    const nodeB = new RollbackSession(simB);
+
+    // Simulated delayed packet queues between laptop A (seat 0) and laptop B (seat 1).
+    const toB: Array<{ deliverAt: number; tick: number; seat: number; frame: InputFrame }> = [];
+    const toA: Array<{ deliverAt: number; tick: number; seat: number; frame: InputFrame }> = [];
+    const eventsToB: Array<{ deliverAt: number; tick: number; seat: number }> = [];
+
+    for (let t = 0; t < 240; t++) {
+      const f0 = frame(t, t % 40 < 18 ? 0.8 : -0.4, t % 25 === 0 ? BTN_DASH : 0);
+      const f1 = frame(t, t % 50 < 25 ? -0.7 : 0.6, t % 31 === 0 ? BTN_THROW : 0);
+
+      nodeA.setInput(t, 0, f0);
+      nodeB.setInput(t, 1, f1);
+
+      // Delay remote frames by 3 to 9 ticks with jitter.
+      toB.push({ deliverAt: t + 3 + (t % 7), tick: t, seat: 0, frame: f0 });
+      toA.push({ deliverAt: t + 4 + (t % 6), tick: t, seat: 1, frame: f1 });
+
+      // Seat 8 drops in at tick 90 on Laptop A and arrives late on Laptop B.
+      if (t === 90) {
+        nodeA.scheduleSeatEvent(90, {
+          type: 'join',
+          seat: 8,
+          kind: 'human',
+          label: 'P9',
+        });
+        eventsToB.push({ deliverAt: 96, tick: 90, seat: 8 });
+      }
+      if (t >= 90) {
+        const f8 = frame(t, t % 30 < 15 ? 1 : -1);
+        nodeA.setInput(t, 8, f8);
+        toB.push({ deliverAt: t + 5, tick: t, seat: 8, frame: f8 });
+      }
+
+      for (const pkt of toA) {
+        if (pkt.deliverAt === t) nodeA.setInput(pkt.tick, pkt.seat, pkt.frame);
+      }
+      for (const pkt of toB) {
+        if (pkt.deliverAt === t) nodeB.setInput(pkt.tick, pkt.seat, pkt.frame);
+      }
+      for (const ev of eventsToB) {
+        if (ev.deliverAt === t) {
+          nodeB.scheduleSeatEvent(ev.tick, {
+            type: 'join',
+            seat: ev.seat,
+            kind: 'human',
+            label: 'P9',
+          });
+        }
+      }
+
+      nodeA.advance();
+      nodeB.advance();
+    }
+
+    // Flush remaining in-flight packets and reconcile.
+    for (const pkt of toA) nodeA.setInput(pkt.tick, pkt.seat, pkt.frame);
+    for (const pkt of toB) nodeB.setInput(pkt.tick, pkt.seat, pkt.frame);
+    nodeA.syncNow();
+    nodeB.syncNow();
+
+    expect(nodeA.stats().rollbacks).toBeGreaterThan(0);
+    expect(nodeB.stats().rollbacks).toBeGreaterThan(0);
+    expect(simA.tick).toBe(240);
+    expect(simB.tick).toBe(240);
+    expect(simA.roster.map((r) => r.seat)).toEqual([0, 1, 8]);
+    expect(simB.roster.map((r) => r.seat)).toEqual([0, 1, 8]);
+    expect(simA.hash()).toBe(simB.hash());
+
+    simA.destroy();
+    simB.destroy();
+  });
 });
 
 describe('input codec', () => {
-  test('round-trips quantized frames in exactly 8 bytes', () => {
+  test('round-trips quantized frames and extended buttons in 8 bytes', () => {
     const source: InputFrame = {
       seq: 65535,
-      buttons: BTN_JUMP | BTN_ATTACK,
+      buttons: BTN_JUMP | BTN_ATTACK | BTN_DASH | BTN_THROW,
       moveX: -1,
       moveY: 0.5,
       aimX: 0.25,
@@ -184,16 +355,51 @@ describe('input codec', () => {
     expect(bytes.byteLength).toBe(8);
     const decoded = decodeInput(bytes);
     expect(decoded.seq).toBe(65535);
-    expect(decoded.buttons).toBe(BTN_JUMP | BTN_ATTACK);
+    expect(decoded.buttons).toBe(BTN_JUMP | BTN_ATTACK | BTN_DASH | BTN_THROW);
     expect(decoded.moveX).toBe(-1);
     expect(decoded.moveY).toBeCloseTo(0.5, 1);
     expect(decoded.aimY).toBe(1);
     expect(hasButton(decoded, BTN_ATTACK)).toBe(true);
+    expect(hasButton(decoded, BTN_DASH)).toBe(true);
+    expect(hasButton(decoded, BTN_THROW)).toBe(true);
     expect(hasButton(decoded, BTN_GUARD)).toBe(false);
+    expect(inputsEqual(source, decoded)).toBe(true);
   });
 
   test('rejects short payloads', () => {
     expect(() => decodeInput(new Uint8Array(4))).toThrow();
+  });
+});
+
+describe('deterministic math', () => {
+  test('dsin, dcos, datan, datan2, dasin, dacos match standard math closely', () => {
+    for (let i = -10; i <= 10; i++) {
+      const a = i * 0.63;
+      expect(Math.abs(dsin(a) - Math.sin(a))).toBeLessThan(1e-8);
+      expect(Math.abs(dcos(a) - Math.cos(a))).toBeLessThan(1e-8);
+      expect(Math.abs(datan(a) - Math.atan(a))).toBeLessThan(1e-6);
+    }
+    const pairs: Array<[number, number]> = [
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+      [3.5, 0.2],
+      [-0.2, 4.1],
+    ];
+    for (const [y, x] of pairs) {
+      expect(Math.abs(datan2(y, x) - Math.atan2(y, x))).toBeLessThan(1e-6);
+    }
+    for (const v of [-1, -0.7, 0, 0.4, 0.95, 1]) {
+      expect(Math.abs(dasin(v) - Math.asin(v))).toBeLessThan(1e-5);
+      expect(Math.abs(dacos(v) - Math.acos(v))).toBeLessThan(1e-5);
+    }
+    expect(datan2(0, 0)).toBe(0);
+    expect(datan2(0, -1)).toBeCloseTo(PI, 6);
   });
 });
 
