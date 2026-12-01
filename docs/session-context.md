@@ -9,6 +9,9 @@ Running handoff for Colosseum. Captures the initial MVP and the platform overhau
   - `8ad51ba` `feat(server): support unbounded multi-node rooms`
   - `c426f64` `feat(play): add rollback host and paper UI`
   - `d67897a` `chore(stickfight): adapt to dynamic seat contract`
+  - `e6a8e8e` `fix(play): block iOS double-tap and pinch zoom`
+  - `eb017aa` `perf: cut controller-to-host input latency`
+  - `bee8de5` `feat(play): add Wi-Fi LAN and Tailscale QR switch`
 - **Next step:** Spawn Opus in a separate worktree off `main` using the gitignored brief `OPUS_GAME_PROMPT.md` to rebuild `games/stickfight/` (bright Flash/paper visuals, ragdoll KOs, weapons/throwables, parry/dash, 5 hazard arenas, Last Stick Standing rounds, deterministic bot AI), merge it back, rebuild, and re-run the Tailscale demo.
 
 ## Architecture & decisions
