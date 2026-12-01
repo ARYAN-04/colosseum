@@ -11,6 +11,13 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  touch-action: none;
+}
+
+input,
+#join-form button {
+  touch-action: manipulation;
 }
 
 html,
@@ -19,6 +26,8 @@ body {
   height: 100%;
   margin: 0;
   overflow: hidden;
+  position: fixed;
+  inset: 0;
 }
 
 body {

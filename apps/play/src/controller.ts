@@ -417,6 +417,57 @@ setInterval(() => {
   }
 }, SEND_INTERVAL_MS);
 
+function preventMobileZoom(): void {
+  const isFormTarget = (target: EventTarget | null): boolean =>
+    target instanceof HTMLElement &&
+    target.closest('#join-form') !== null;
+
+  // iOS Safari ignores viewport user-scalable=no and still zooms on rapid
+  // double-taps or pinch gestures unless prevented on touch/gesture events.
+  document.addEventListener(
+    'touchstart',
+    (event) => {
+      if (isFormTarget(event.target)) return;
+      event.preventDefault();
+    },
+    { passive: false },
+  );
+
+  let lastTouchEnd = 0;
+  document.addEventListener(
+    'touchend',
+    (event) => {
+      if (isFormTarget(event.target)) return;
+      const now = Date.now();
+      if (now - lastTouchEnd <= 350) {
+        event.preventDefault();
+      }
+      lastTouchEnd = now;
+    },
+    { passive: false },
+  );
+
+  document.addEventListener(
+    'dblclick',
+    (event) => {
+      if (isFormTarget(event.target)) return;
+      event.preventDefault();
+    },
+    { passive: false },
+  );
+
+  for (const name of ['gesturestart', 'gesturechange', 'gestureend']) {
+    document.addEventListener(
+      name,
+      (event) => {
+        event.preventDefault();
+      },
+      { passive: false },
+    );
+  }
+}
+
+preventMobileZoom();
 wireButtons();
 wirePad();
 wireJoin();
