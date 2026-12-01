@@ -19,6 +19,8 @@ export interface JointHandles {
 
 export interface FighterState {
   seat: number;
+  kind: 'human' | 'bot';
+  label: string;
   side: 1 | -1;
   alive: boolean;
   health: number;

@@ -1,4 +1,4 @@
-import type { InitContext } from '@colosseum/sandbox';
+import type { RapierApi } from '@colosseum/sandbox';
 import { HALF_PI } from '@colosseum/sandbox';
 import type {
   ColliderDesc,
@@ -6,6 +6,11 @@ import type {
   UnitImpulseJoint,
   World,
 } from '@dimforge/rapier2d-deterministic-compat';
+
+export interface PhysicsContext {
+  readonly rapier: RapierApi;
+  readonly world: World;
+}
 import {
   ARENA,
   BODY,
@@ -16,27 +21,31 @@ import {
 } from './constants';
 import type { FighterState, JointHandles, RigHandles } from './types';
 
-const GROUP_WORLD = 0b100;
+const GROUP_WORLD = 0b0001;
+const GROUP_LIMB = 0b0010;
+const GROUP_SWORD = 0b0100;
+const GROUP_TORSO = 0b1000;
 
-/** Two seats: membership bit per seat, filter allows the world and opponent. */
-export function fighterGroups(seat: number): number {
-  const membership = 1 << (seat & 1);
-  const opponent = seat === 0 ? 0b10 : 0b01;
-  return (((membership & 0xffff) << 16) | (GROUP_WORLD | opponent)) >>> 0;
+/** Unbounded seats: torsos push against other torsos, world, and swords. */
+export function torsoGroups(_seat: number): number {
+  return ((GROUP_TORSO << 16) | GROUP_WORLD | GROUP_TORSO | GROUP_SWORD) >>> 0;
+}
+
+/** Limbs and head collide with world and swords without snagging on torsos. */
+export function fighterGroups(_seat: number): number {
+  return ((GROUP_LIMB << 16) | GROUP_WORLD | GROUP_SWORD) >>> 0;
 }
 
 /**
- * The sword hits fighters but ignores terrain and its wielder. Without this,
- * the blade catches on the ground and wall while walking, which drags the arm
- * out of its rest pose and makes swings miss.
+ * The sword detects hits on any fighter (self-hits are filtered by rig handles)
+ * and ignores terrain so blades never snag on floors or walls.
  */
-export function swordGroups(seat: number): number {
-  const membership = 1 << (seat & 1);
-  const opponent = seat === 0 ? 0b10 : 0b01;
-  return (((membership & 0xffff) << 16) | opponent) >>> 0;
+export function swordGroups(_seat: number): number {
+  return ((GROUP_SWORD << 16) | GROUP_LIMB | GROUP_TORSO) >>> 0;
 }
 
-export const WORLD_GROUPS = ((GROUP_WORLD << 16) | 0b11) >>> 0;
+export const WORLD_GROUPS =
+  ((GROUP_WORLD << 16) | GROUP_LIMB | GROUP_TORSO) >>> 0;
 
 interface Pose {
   x: number;
@@ -56,7 +65,9 @@ interface FighterPose {
 
 export function fighterPose(seat: number, spawnX: number = SPAWN.x): FighterPose {
   const side = sideOf(seat);
-  const x = spawnXOf(seat, spawnX);
+  const lane = Math.floor(seat / 2);
+  const offset = (lane % 4) * 1.15;
+  const x = spawnXOf(seat, Math.max(0.5, spawnX - offset));
   const shoulderY = SPAWN.y + BODY.shoulderOffsetY;
   const upperY = shoulderY - BODY.armHalfHeight;
   const foreY = shoulderY - BODY.armHalfHeight * 3;
@@ -83,7 +94,7 @@ export function fighterPose(seat: number, spawnX: number = SPAWN.x): FighterPose
 }
 
 function attach(
-  ctx: InitContext,
+  ctx: PhysicsContext,
   body: RigidBody,
   desc: ColliderDesc,
   seat: number,
@@ -94,7 +105,7 @@ function attach(
 }
 
 function joint(
-  ctx: InitContext,
+  ctx: PhysicsContext,
   parent: RigidBody,
   child: RigidBody,
   anchorParent: { x: number; y: number },
@@ -119,7 +130,7 @@ function joint(
 }
 
 function dynamic(
-  ctx: InitContext,
+  ctx: PhysicsContext,
   pose: Pose,
   linearDamping: number,
   angularDamping: number,
@@ -137,7 +148,7 @@ function dynamic(
   return ctx.world.createRigidBody(desc);
 }
 
-export function createArena(ctx: InitContext): void {
+export function createArena(ctx: PhysicsContext): void {
   const ground = ctx.world.createRigidBody(
     ctx.rapier.RigidBodyDesc.fixed().setTranslation(0, -ARENA.groundHalfHeight),
   );
@@ -189,9 +200,11 @@ export function createArena(ctx: InitContext): void {
 }
 
 export function createFighter(
-  ctx: InitContext,
+  ctx: PhysicsContext,
   seat: number,
   spawnX: number = SPAWN.x,
+  kind: 'human' | 'bot' = 'human',
+  label = `P${seat + 1}`,
 ): FighterState {
   const pose = fighterPose(seat, spawnX);
   const side = sideOf(seat);
@@ -212,6 +225,7 @@ export function createFighter(
       .setFriction(0.55)
       .setRestitution(0.02),
     seat,
+    torsoGroups(seat),
   );
 
   // Rigid stick legs are part of the torso body: they keep the figure at
@@ -267,6 +281,7 @@ export function createFighter(
       .setDensity(1.5)
       .setFriction(0.25)
       .setRestitution(0.1)
+      .setSensor(true)
       .setActiveEvents(ctx.rapier.ActiveEvents.COLLISION_EVENTS),
     seat,
     swordGroups(seat),
@@ -353,6 +368,8 @@ export function createFighter(
 
   return {
     seat,
+    kind,
+    label,
     side,
     alive: true,
     health: 100,
@@ -431,5 +448,12 @@ export function setFighterEnabled(
 ): void {
   for (const key of BODY_KEYS) {
     world.getRigidBody(fighter.rig[key])?.setEnabled(enabled);
+  }
+}
+
+export function removeFighter(world: World, fighter: FighterState): void {
+  for (const key of BODY_KEYS) {
+    const body = world.getRigidBody(fighter.rig[key]);
+    if (body) world.removeRigidBody(body);
   }
 }

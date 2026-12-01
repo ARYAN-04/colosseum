@@ -5,9 +5,23 @@ import { ARENA, BODY } from './constants';
 import type { FighterState, StickState } from './types';
 
 const COLORS = [
-  { stroke: '#5ee7ff', glow: 'rgba(94, 231, 255, 0.35)', name: 'P1' },
-  { stroke: '#ffb45e', glow: 'rgba(255, 180, 94, 0.35)', name: 'P2' },
+  { stroke: '#e63946', glow: 'rgba(230, 57, 70, 0.2)', name: 'P1' },
+  { stroke: '#1d4ed8', glow: 'rgba(29, 78, 216, 0.2)', name: 'P2' },
+  { stroke: '#15803d', glow: 'rgba(21, 128, 61, 0.2)', name: 'P3' },
+  { stroke: '#d97706', glow: 'rgba(217, 119, 6, 0.2)', name: 'P4' },
+  { stroke: '#7c3aed', glow: 'rgba(124, 58, 237, 0.2)', name: 'P5' },
+  { stroke: '#0f766e', glow: 'rgba(15, 118, 110, 0.2)', name: 'P6' },
+  { stroke: '#be185d', glow: 'rgba(190, 24, 93, 0.2)', name: 'P7' },
+  { stroke: '#4338ca', glow: 'rgba(67, 56, 202, 0.2)', name: 'P8' },
 ];
+
+export function seatPalette(seat: number): {
+  stroke: string;
+  glow: string;
+  name: string;
+} {
+  return COLORS[Math.abs(seat) % COLORS.length]!;
+}
 
 interface Camera {
   scale: number;
@@ -143,7 +157,7 @@ function drawFighter(
 ): void {
   const body = world.getRigidBody(fighter.rig.torso);
   if (!body) return;
-  const palette = COLORS[fighter.seat] ?? COLORS[0]!;
+  const palette = seatPalette(fighter.seat);
   const torsoPoint = body.translation();
   const up = axis(body);
   const torsoBottom = {
@@ -358,7 +372,7 @@ export function renderStickfight(ctx: RenderContext<StickState>): void {
   }
 
   if (ctx.state.winner >= 0) {
-    const palette = COLORS[ctx.state.winner] ?? COLORS[0]!;
+    const palette = seatPalette(ctx.state.winner);
     context.save();
     context.fillStyle = palette.glow;
     context.fillRect(0, 0, width, height);
