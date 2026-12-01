@@ -3,67 +3,94 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#060a12" />
+    <meta name="theme-color" content="#f6f2e8" />
     <title>Colosseum — Stickfight</title>
   </head>
   <body>
-    <div id="stage">
+    <main id="stage">
       <canvas id="game"></canvas>
+
       <div class="hud">
-        <div class="scoreboard">
-          <div class="player p1">
-            <div class="row"><span class="name">P1</span><span class="kills" id="kills-0">0</span></div>
-            <div class="health"><div id="health-0"></div></div>
-          </div>
-          <div class="room">
-            <span class="label">ROOM</span>
-            <span class="code" id="room-code">----</span>
-          </div>
-          <div class="player p2">
-            <div class="row"><span class="name">P2</span><span class="kills" id="kills-1">0</span></div>
-            <div class="health"><div id="health-1"></div></div>
-          </div>
-        </div>
+        <header class="topbar">
+          <div class="scores" id="scores"></div>
+          <div class="phase-pill hidden" id="phase-pill"></div>
+          <button class="room-pill" id="toggle-drawer" type="button" title="Toggle lobby drawer (Tab)">
+            <span class="room-pill-label">ROOM</span>
+            <strong id="room-code">----</strong>
+            <span class="room-pill-count" id="player-count">0 IN</span>
+            <span class="room-pill-action" id="drawer-toggle-label">QR</span>
+          </button>
+        </header>
+
         <div class="banner hidden" id="banner"></div>
-        <div class="hud-footer">
+
+        <footer class="hud-footer">
           <span id="status">booting…</span>
           <span id="metrics"></span>
+        </footer>
+      </div>
+    </main>
+
+    <aside class="drawer open" id="drawer">
+      <div class="drawer-head">
+        <div>
+          <h1>COLOSSEUM</h1>
+          <p>couch &amp; multi-laptop · deterministic physics</p>
         </div>
-      </div>
-    </div>
-
-    <aside class="lobby">
-      <div class="logo">
-        <h1>COLOSSEUM</h1>
-        <p>two phones · one laptop · no server physics</p>
+        <button class="icon-btn" id="close-drawer" type="button" aria-label="Hide lobby">×</button>
       </div>
 
-      <div class="qr empty" id="qr"></div>
-
-      <div class="room-line">
-        <span>ROOM CODE</span>
-        <strong id="room-code-2">----</strong>
-      </div>
-
-      <div class="seats">
-        <div class="seat" id="seat-0" data-seat="0">
-          <span>P1</span><span class="seat-state">starting</span>
+      <div class="qr-card">
+        <div class="qr empty" id="qr"></div>
+        <div class="room-code-big">
+          <span>SCAN OR ENTER CODE</span>
+          <strong id="room-code-2">----</strong>
         </div>
-        <div class="seat" id="seat-1" data-seat="1">
-          <span>P2</span><span class="seat-state">waiting</span>
-        </div>
+        <button class="btn secondary" id="copy-link" type="button">copy controller link</button>
       </div>
 
-      <label class="field">
-        controller base URL
-        <input id="base-url" spellcheck="false" autocapitalize="off" />
-      </label>
-      <button class="copy" id="copy-link" type="button">copy controller link</button>
+      <div class="quick-actions">
+        <button class="btn primary" id="add-bot" type="button">+ add bot</button>
+        <button class="btn secondary" id="toggle-keyboard" type="button">+ keyboard</button>
+      </div>
 
-      <p class="keys">A / D move · W jump<br />J attack · K guard</p>
-      <p class="keys hint">
-        Phones must reach the URL above. On localhost, replace it with this
-        laptop's LAN address.
+      <section class="roster-section">
+        <div class="section-head">
+          <span>FIGHTERS</span>
+          <span class="node-badge" id="node-badge">1 laptop</span>
+        </div>
+        <div class="seats" id="seats"></div>
+      </section>
+
+      <details class="net-details" id="net-details">
+        <summary>network &amp; multi-laptop</summary>
+        <div class="net-body">
+          <label class="field">
+            controller base URL
+            <input id="base-url" spellcheck="false" autocapitalize="off" />
+          </label>
+          <div class="url-chips" id="url-chips"></div>
+
+          <form class="join-room-form" id="join-room-form">
+            <label class="field">
+              join another laptop's room
+              <div class="join-row">
+                <input
+                  id="join-room-input"
+                  maxlength="4"
+                  placeholder="CODE"
+                  spellcheck="false"
+                  autocapitalize="characters"
+                />
+                <button class="btn primary" type="submit">join</button>
+              </div>
+            </label>
+          </form>
+        </div>
+      </details>
+
+      <p class="keys">
+        <strong>Keyboard:</strong> A/D move · W/Space jump · J attack · K block · L dash · U throw · Tab lobby
       </p>
     </aside>
 

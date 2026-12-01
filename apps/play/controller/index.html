@@ -4,37 +4,58 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#060a12" />
+    <meta name="theme-color" content="#f6f2e8" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Colosseum — Controller</title>
   </head>
-  <body data-seat="0">
+  <body>
     <header class="topbar">
-      <span class="brand">COLOSSEUM</span>
-      <span class="seat" id="seat-label">—</span>
-      <span class="link" id="link-label">idle</span>
+      <div class="topbar-left">
+        <span class="seat-badge" id="seat-label">—</span>
+        <span class="brand" id="room-label">COLOSSEUM</span>
+      </div>
+      <div class="topbar-right">
+        <button class="start-btn" id="start" type="button" aria-label="Start or Ready">START</button>
+        <span class="link" id="link-label">IDLE</span>
+      </div>
     </header>
 
     <main class="controls">
-      <div class="pad" id="pad">
-        <div class="knob" id="knob"></div>
-        <span class="pad-hint">move</span>
+      <div class="stick-zone">
+        <div class="pad" id="pad">
+          <div class="knob" id="knob"></div>
+        </div>
+        <span class="pad-hint">MOVE / AIM</span>
       </div>
 
       <div class="actions">
-        <button class="action guard" id="guard" type="button" aria-label="Guard">GUARD</button>
-        <button class="action jump" id="jump" type="button" aria-label="Jump">JUMP</button>
-        <button class="action attack" id="attack" type="button" aria-label="Attack">ATTACK</button>
+        <button class="action secondary throw" id="throw" type="button" aria-label="Pickup or Throw">
+          <span>THROW</span>
+          <small>PICKUP</small>
+        </button>
+        <button class="action secondary dash" id="dash" type="button" aria-label="Dash">
+          <span>DASH</span>
+        </button>
+        <button class="action secondary guard" id="guard" type="button" aria-label="Block or Parry">
+          <span>PARRY</span>
+          <small>BLOCK</small>
+        </button>
+        <button class="action secondary jump" id="jump" type="button" aria-label="Jump">
+          <span>JUMP</span>
+        </button>
+        <button class="action primary attack" id="attack" type="button" aria-label="Attack">
+          <span>ATTACK</span>
+        </button>
       </div>
     </main>
 
     <div class="gate" id="gate">
       <div class="gate-card">
         <h1>COLOSSEUM</h1>
-        <p class="gate-status" id="gate-status">Enter the room code.</p>
+        <p class="gate-status" id="gate-status">Enter the 4-letter room code.</p>
         <form id="join-form">
           <input
             id="room-input"
@@ -42,11 +63,11 @@
             autocomplete="off"
             autocapitalize="characters"
             spellcheck="false"
-            placeholder="ROOM"
+            placeholder="CODE"
           />
           <button type="submit">JOIN</button>
         </form>
-        <p class="gate-hint">Scan the QR code on the laptop screen.</p>
+        <p class="gate-hint">Tip: rotate your phone to landscape for two-thumb play.</p>
       </div>
     </div>
 

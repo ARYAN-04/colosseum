@@ -4,12 +4,15 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
-    // The Go router owns /ws; in dev Vite proxies it so phones only ever talk
-    // to one origin (and the QR link keeps working unchanged).
+    // The Go router owns /ws and /api; in dev Vite proxies both so phones and
+    // host share one origin.
     proxy: {
       '/ws': {
         target: 'ws://127.0.0.1:8080',
         ws: true,
+      },
+      '/api': {
+        target: 'http://127.0.0.1:8080',
       },
     },
   },

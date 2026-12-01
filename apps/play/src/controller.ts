@@ -1,15 +1,22 @@
 import {
   BTN_ATTACK,
+  BTN_DASH,
   BTN_GUARD,
   BTN_JUMP,
+  BTN_START,
+  BTN_THROW,
   encodeInput,
   type InputFrame,
 } from '@colosseum/sandbox';
+import { seatColor } from './palette';
 import { parseSignal, signalUrl, type SignalMessage } from './signal';
 import './controller.css';
 
-const SEAT_LABELS = ['P1', 'P2'];
 const SEND_INTERVAL_MS = 1000 / 60;
+const WS_FALLBACK_DELAY_MS = 2000;
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+];
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -22,6 +29,7 @@ const gateStatus = byId('gate-status');
 const joinForm = byId<HTMLFormElement>('join-form');
 const roomInput = byId<HTMLInputElement>('room-input');
 const seatLabel = byId('seat-label');
+const roomLabel = byId('room-label');
 const linkLabel = byId('link-label');
 const pad = byId('pad');
 const knob = byId('knob');
@@ -30,13 +38,30 @@ const heldButtons = new Set<number>();
 let moveX = 0;
 let moveY = 0;
 let seq = 0;
-let seat = -1;
+let joinedRoom = '';
+let preferredNode = '';
+
+type TransportMode = 'idle' | 'ws' | 'rtc';
+let transport: TransportMode = 'idle';
 
 let socket: WebSocket | null = null;
 let peer: RTCPeerConnection | null = null;
 let channel: RTCDataChannel | null = null;
 let remoteReady = false;
 let pendingIce: RTCIceCandidateInit[] = [];
+let fallbackTimer: number | null = null;
+let wakeLockRequested = false;
+
+function requestWakeLock(): void {
+  if (wakeLockRequested) return;
+  wakeLockRequested = true;
+  const nav = navigator as Navigator & {
+    wakeLock?: { request(type: 'screen'): Promise<unknown> };
+  };
+  void nav.wakeLock?.request('screen').catch(() => {
+    wakeLockRequested = false;
+  });
+}
 
 function showGate(text: string, withForm: boolean): void {
   gateStatus.textContent = text;
@@ -48,15 +73,27 @@ function hideGate(): void {
   gate.classList.add('hidden');
 }
 
-function setLink(live: boolean): void {
-  linkLabel.textContent = live ? 'linked' : 'idle';
-  linkLabel.classList.toggle('live', live);
+function setTransport(mode: TransportMode): void {
+  transport = mode;
+  linkLabel.classList.remove('rtc', 'ws');
+  if (mode === 'rtc') {
+    linkLabel.textContent = 'RTC';
+    linkLabel.classList.add('rtc');
+  } else if (mode === 'ws') {
+    linkLabel.textContent = 'WS';
+    linkLabel.classList.add('ws');
+  } else {
+    linkLabel.textContent = 'IDLE';
+  }
 }
 
-function setSeat(next: number): void {
-  seat = next;
-  seatLabel.textContent = next >= 0 ? SEAT_LABELS[next] ?? '—' : '—';
-  document.body.dataset.seat = String(Math.max(0, next));
+function setSeat(next: number, label?: string): void {
+  if (next >= 0) {
+    seatLabel.textContent = label ?? `P${next + 1}`;
+    document.documentElement.style.setProperty('--accent', seatColor(next));
+  } else {
+    seatLabel.textContent = '—';
+  }
 }
 
 function sendSignal(payload: unknown): void {
@@ -65,7 +102,24 @@ function sendSignal(payload: unknown): void {
   }
 }
 
+function clearFallbackTimer(): void {
+  if (fallbackTimer !== null) {
+    window.clearTimeout(fallbackTimer);
+    fallbackTimer = null;
+  }
+}
+
+function activateWsFallback(): void {
+  clearFallbackTimer();
+  if (socket?.readyState !== WebSocket.OPEN) return;
+  if (channel?.readyState === 'open') return;
+  hideGate();
+  setTransport('ws');
+  navigator.vibrate?.(16);
+}
+
 function teardownPeer(): void {
+  clearFallbackTimer();
   channel?.close();
   channel = null;
   peer?.close();
@@ -78,13 +132,20 @@ function attachChannel(next: RTCDataChannel): void {
   channel = next;
   next.binaryType = 'arraybuffer';
   next.onopen = () => {
+    clearFallbackTimer();
     hideGate();
-    setLink(true);
+    setTransport('rtc');
     navigator.vibrate?.(20);
   };
   next.onclose = () => {
-    setLink(false);
-    fail('Connection lost. Reload to rejoin.');
+    if (channel === next) channel = null;
+    if (socket?.readyState === WebSocket.OPEN) {
+      // Seamless fallback to WebSocket binary frames if WebRTC drops.
+      setTransport('ws');
+    } else {
+      setTransport('idle');
+      fail('Connection lost. Rejoin to continue.');
+    }
   };
 }
 
@@ -98,7 +159,7 @@ async function flushIce(): Promise<void> {
 
 async function acceptOffer(sdp: string): Promise<void> {
   if (!peer) {
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     peer = pc;
     pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -108,7 +169,7 @@ async function acceptOffer(sdp: string): Promise<void> {
     pc.ondatachannel = (event) => attachChannel(event.channel);
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') {
-        fail('Connection failed. Reload to rejoin.');
+        activateWsFallback();
       }
     };
   }
@@ -129,8 +190,8 @@ function explainRouterError(code: string | undefined): string {
   switch (code) {
     case 'room_not_found':
       return 'Room not found. Check the code on the laptop.';
-    case 'room_full':
-      return 'Both seats are taken.';
+    case 'no_host_online':
+      return 'No host is online in that room yet.';
     default:
       return `Router error: ${code ?? 'unknown'}`;
   }
@@ -141,15 +202,28 @@ function fail(message: string): void {
   const dead = socket;
   socket = null;
   dead?.close();
-  setLink(false);
+  setTransport('idle');
   showGate(message, true);
 }
 
 async function handleSignal(message: SignalMessage): Promise<void> {
   switch (message.type) {
     case 'joined': {
-      setSeat(typeof message.seat === 'number' ? message.seat : -1);
-      showGate('Linking with the host…', false);
+      setSeat(
+        typeof message.seat === 'number' ? message.seat : -1,
+        message.label,
+      );
+      roomLabel.textContent = joinedRoom || 'COLOSSEUM';
+      showGate('Linking with host…', false);
+      clearFallbackTimer();
+      fallbackTimer = window.setTimeout(activateWsFallback, WS_FALLBACK_DELAY_MS);
+      break;
+    }
+    case 'host-changed': {
+      teardownPeer();
+      if (socket?.readyState === WebSocket.OPEN) {
+        setTransport('ws');
+      }
       break;
     }
     case 'offer': {
@@ -183,45 +257,52 @@ function connect(code: string): void {
   socket = null;
   previous?.close();
 
+  joinedRoom = code;
   setSeat(-1);
-  setLink(false);
+  setTransport('idle');
   showGate('Connecting…', false);
 
-  const ws = new WebSocket(
-    signalUrl(`?role=controller&room=${encodeURIComponent(code)}`),
-  );
+  const params = new URLSearchParams({ role: 'controller', room: code });
+  if (preferredNode) params.set('node', preferredNode);
+
+  const ws = new WebSocket(signalUrl(`?${params.toString()}`));
   socket = ws;
   ws.onopen = () => showGate(`Waiting for host in ${code}…`, false);
   ws.onmessage = (event) => {
     const message = parseSignal(event.data);
     if (!message) return;
     void handleSignal(message).catch(() => {
-      fail('Could not link with the host. Reload to retry.');
+      activateWsFallback();
     });
   };
   ws.onclose = () => {
     if (socket !== ws) return;
     socket = null;
     teardownPeer();
-    showGate('Signalling connection closed. Reload to retry.', true);
+    setTransport('idle');
+    showGate('Disconnected from host. Tap JOIN to reconnect.', true);
   };
-  ws.onerror = () => showGate('Signalling error. Check the network.', false);
+  ws.onerror = () => showGate('Network error. Check Wi-Fi or Tailscale.', false);
 }
 
 function wireButtons(): void {
-  const bindings: Array<{ element: HTMLElement; bit: number }> = [
+  const bindings: Array<{ element: HTMLElement; bit: number; vibe?: number }> = [
     { element: byId('jump'), bit: BTN_JUMP },
-    { element: byId('attack'), bit: BTN_ATTACK },
+    { element: byId('attack'), bit: BTN_ATTACK, vibe: 12 },
     { element: byId('guard'), bit: BTN_GUARD },
+    { element: byId('dash'), bit: BTN_DASH, vibe: 8 },
+    { element: byId('throw'), bit: BTN_THROW, vibe: 10 },
+    { element: byId('start'), bit: BTN_START },
   ];
 
-  for (const { element, bit } of bindings) {
+  for (const { element, bit, vibe } of bindings) {
     element.addEventListener('pointerdown', (event) => {
       event.preventDefault();
+      requestWakeLock();
       element.setPointerCapture(event.pointerId);
       element.classList.add('active');
       heldButtons.add(bit);
-      if (bit === BTN_ATTACK) navigator.vibrate?.(12);
+      if (vibe) navigator.vibrate?.(vibe);
     });
     const release = (event: PointerEvent): void => {
       if (element.hasPointerCapture(event.pointerId)) {
@@ -251,10 +332,10 @@ function wirePad(): void {
     const scale = length > 1 ? 1 / length : 1;
     const x = dx * scale;
     const y = dy * scale;
-    const dead = Math.hypot(x, y) < 0.18;
+    const dead = Math.hypot(x, y) < 0.15;
     moveX = dead ? 0 : x;
     moveY = dead ? 0 : y;
-    const travel = radius * 0.6;
+    const travel = radius * 0.56;
     knob.style.transform = `translate(${x * travel}px, ${y * travel}px)`;
   };
 
@@ -269,6 +350,7 @@ function wirePad(): void {
 
   pad.addEventListener('pointerdown', (event) => {
     event.preventDefault();
+    requestWakeLock();
     activePointer = event.pointerId;
     pad.setPointerCapture(event.pointerId);
     pad.classList.add('active');
@@ -290,29 +372,31 @@ function wireJoin(): void {
     event.preventDefault();
     const code = roomInput.value.trim().toUpperCase();
     if (code.length !== 4) {
-      gateStatus.textContent = 'Room codes are four characters.';
+      gateStatus.textContent = 'Room codes are 4 characters.';
       return;
     }
-    history.replaceState(null, '', `?room=${encodeURIComponent(code)}`);
+    const nextUrl = preferredNode
+      ? `?room=${encodeURIComponent(code)}&node=${encodeURIComponent(preferredNode)}`
+      : `?room=${encodeURIComponent(code)}`;
+    history.replaceState(null, '', nextUrl);
     joinForm.classList.add('hidden');
     connect(code);
   });
 
-  const initial = new URLSearchParams(location.search)
-    .get('room')
-    ?.trim()
-    .toUpperCase();
+  const search = new URLSearchParams(location.search);
+  preferredNode = search.get('node')?.trim() ?? '';
+  const initial = search.get('room')?.trim().toUpperCase();
   if (initial && initial.length === 4) {
     roomInput.value = initial;
     joinForm.classList.add('hidden');
     connect(initial);
   } else {
-    showGate('Enter the room code from the laptop.', true);
+    showGate('Enter the 4-letter room code from the laptop.', true);
   }
 }
 
 setInterval(() => {
-  if (!channel || channel.readyState !== 'open') return;
+  if (transport === 'idle') return;
   let buttons = 0;
   for (const bit of heldButtons) buttons |= bit;
   seq = (seq + 1) & 0xffff;
@@ -321,15 +405,20 @@ setInterval(() => {
     buttons,
     moveX,
     moveY,
-    aimX: 0,
-    aimY: 0,
+    aimX: moveX,
+    aimY: moveY,
   };
   const payload = encodeInput(frame);
-  channel.send(payload.buffer as ArrayBuffer);
+
+  if (transport === 'rtc' && channel?.readyState === 'open') {
+    channel.send(payload.buffer as ArrayBuffer);
+  } else if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(payload.buffer as ArrayBuffer);
+  }
 }, SEND_INTERVAL_MS);
 
 wireButtons();
 wirePad();
 wireJoin();
-setLink(false);
+setTransport('idle');
 setSeat(-1);
