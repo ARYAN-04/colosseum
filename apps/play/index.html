@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#060a12" />
+    <title>Colosseum — Stickfight</title>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="game"></canvas>
+      <div class="hud">
+        <div class="scoreboard">
+          <div class="player p1">
+            <div class="row"><span class="name">P1</span><span class="kills" id="kills-0">0</span></div>
+            <div class="health"><div id="health-0"></div></div>
+          </div>
+          <div class="room">
+            <span class="label">ROOM</span>
+            <span class="code" id="room-code">----</span>
+          </div>
+          <div class="player p2">
+            <div class="row"><span class="name">P2</span><span class="kills" id="kills-1">0</span></div>
+            <div class="health"><div id="health-1"></div></div>
+          </div>
+        </div>
+        <div class="banner hidden" id="banner"></div>
+        <div class="hud-footer">
+          <span id="status">booting…</span>
+          <span id="metrics"></span>
+        </div>
+      </div>
+    </div>
+
+    <aside class="lobby">
+      <div class="logo">
+        <h1>COLOSSEUM</h1>
+        <p>two phones · one laptop · no server physics</p>
+      </div>
+
+      <div class="qr empty" id="qr"></div>
+
+      <div class="room-line">
+        <span>ROOM CODE</span>
+        <strong id="room-code-2">----</strong>
+      </div>
+
+      <div class="seats">
+        <div class="seat" id="seat-0" data-seat="0">
+          <span>P1</span><span class="seat-state">starting</span>
+        </div>
+        <div class="seat" id="seat-1" data-seat="1">
+          <span>P2</span><span class="seat-state">waiting</span>
+        </div>
+      </div>
+
+      <label class="field">
+        controller base URL
+        <input id="base-url" spellcheck="false" autocapitalize="off" />
+      </label>
+      <button class="copy" id="copy-link" type="button">copy controller link</button>
+
+      <p class="keys">A / D move · W jump<br />J attack · K guard</p>
+      <p class="keys hint">
+        Phones must reach the URL above. On localhost, replace it with this
+        laptop's LAN address.
+      </p>
+    </aside>
+
+    <script type="module" src="/src/host.ts"></script>
+  </body>
+</html>

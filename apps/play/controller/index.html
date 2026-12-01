@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <meta name="theme-color" content="#060a12" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Colosseum — Controller</title>
+  </head>
+  <body data-seat="0">
+    <header class="topbar">
+      <span class="brand">COLOSSEUM</span>
+      <span class="seat" id="seat-label">—</span>
+      <span class="link" id="link-label">idle</span>
+    </header>
+
+    <main class="controls">
+      <div class="pad" id="pad">
+        <div class="knob" id="knob"></div>
+        <span class="pad-hint">move</span>
+      </div>
+
+      <div class="actions">
+        <button class="action guard" id="guard" type="button" aria-label="Guard">GUARD</button>
+        <button class="action jump" id="jump" type="button" aria-label="Jump">JUMP</button>
+        <button class="action attack" id="attack" type="button" aria-label="Attack">ATTACK</button>
+      </div>
+    </main>
+
+    <div class="gate" id="gate">
+      <div class="gate-card">
+        <h1>COLOSSEUM</h1>
+        <p class="gate-status" id="gate-status">Enter the room code.</p>
+        <form id="join-form">
+          <input
+            id="room-input"
+            maxlength="4"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            placeholder="ROOM"
+          />
+          <button type="submit">JOIN</button>
+        </form>
+        <p class="gate-hint">Scan the QR code on the laptop screen.</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/controller.ts"></script>
+  </body>
+</html>
