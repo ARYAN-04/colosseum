@@ -34,6 +34,7 @@ const (
 	maxMessageSize  = 2 * 1024 * 1024 // 2 MiB for full Rapier snapshot sync
 	writeTimeout    = 5 * time.Second
 	binControllerIn = 0x01
+	binPing         = 0x03
 )
 
 var roomAlphabet = []byte("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
@@ -775,6 +776,11 @@ func (s *server) relayFromController(from *peer, data []byte, messageType int) {
 		return
 	}
 	if messageType == websocket.BinaryMessage {
+		// Echo tiny ping frames directly so controllers can measure WS RTT.
+		if len(data) == 5 && data[0] == binPing {
+			from.enqueue(websocket.BinaryMessage, data)
+			return
+		}
 		wrapped := make([]byte, 3+len(data))
 		wrapped[0] = binControllerIn
 		binary.LittleEndian.PutUint16(wrapped[1:3], uint16(seat))

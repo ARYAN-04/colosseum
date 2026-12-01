@@ -12,8 +12,10 @@ import { seatColor } from './palette';
 import { parseSignal, signalUrl, type SignalMessage } from './signal';
 import './controller.css';
 
-const SEND_INTERVAL_MS = 1000 / 60;
-const WS_FALLBACK_DELAY_MS = 2000;
+const HEARTBEAT_MS = 50;
+const WS_FALLBACK_DELAY_MS = 800;
+const PING_INTERVAL_MS = 1500;
+const BIN_PING = 0x03;
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
 ];
@@ -37,9 +39,13 @@ const knob = byId('knob');
 const heldButtons = new Set<number>();
 let moveX = 0;
 let moveY = 0;
+let lastSentButtons = -1;
+let lastSentQx = 999;
+let lastSentQy = 999;
 let seq = 0;
 let joinedRoom = '';
 let preferredNode = '';
+let rttMs: number | null = null;
 
 type TransportMode = 'idle' | 'ws' | 'rtc';
 let transport: TransportMode = 'idle';
@@ -73,17 +79,97 @@ function hideGate(): void {
   gate.classList.add('hidden');
 }
 
-function setTransport(mode: TransportMode): void {
-  transport = mode;
+function renderLinkBadge(): void {
   linkLabel.classList.remove('rtc', 'ws');
-  if (mode === 'rtc') {
-    linkLabel.textContent = 'RTC';
+  const suffix = rttMs !== null ? ` ${rttMs}ms` : '';
+  if (transport === 'rtc') {
+    linkLabel.textContent = `RTC${suffix}`;
     linkLabel.classList.add('rtc');
-  } else if (mode === 'ws') {
-    linkLabel.textContent = 'WS';
+  } else if (transport === 'ws') {
+    linkLabel.textContent = `WS${suffix}`;
     linkLabel.classList.add('ws');
   } else {
     linkLabel.textContent = 'IDLE';
+  }
+}
+
+function setTransport(mode: TransportMode): void {
+  if (transport !== mode) {
+    rttMs = null;
+  }
+  transport = mode;
+  renderLinkBadge();
+}
+
+function handlePingEcho(data: ArrayBuffer): void {
+  if (data.byteLength !== 5) return;
+  const view = new DataView(data);
+  if (view.getUint8(0) !== BIN_PING) return;
+  const sent = view.getUint32(1, true);
+  const now = Math.round(performance.now()) >>> 0;
+  const delta = (now - sent) >>> 0;
+  if (delta < 5000) {
+    rttMs = delta;
+    renderLinkBadge();
+  }
+}
+
+function sendFrame(force: boolean): void {
+  if (transport === 'idle') return;
+  let buttons = 0;
+  for (const bit of heldButtons) buttons |= bit;
+  const qx = Math.round(moveX * 127);
+  const qy = Math.round(moveY * 127);
+  if (
+    !force &&
+    buttons === lastSentButtons &&
+    qx === lastSentQx &&
+    qy === lastSentQy
+  ) {
+    return;
+  }
+
+  // Avoid TCP bufferbloat on non-urgent heartbeats over WebSocket.
+  if (
+    !force &&
+    transport === 'ws' &&
+    socket &&
+    socket.bufferedAmount > 32
+  ) {
+    return;
+  }
+
+  lastSentButtons = buttons;
+  lastSentQx = qx;
+  lastSentQy = qy;
+  seq = (seq + 1) & 0xffff;
+  const frame: InputFrame = {
+    seq,
+    buttons,
+    moveX,
+    moveY,
+    aimX: moveX,
+    aimY: moveY,
+  };
+  const payload = encodeInput(frame);
+
+  if (transport === 'rtc' && channel?.readyState === 'open') {
+    channel.send(payload.buffer as ArrayBuffer);
+  } else if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(payload.buffer as ArrayBuffer);
+  }
+}
+
+function sendPing(): void {
+  if (transport === 'idle') return;
+  const packet = new Uint8Array(5);
+  const view = new DataView(packet.buffer);
+  view.setUint8(0, BIN_PING);
+  view.setUint32(1, Math.round(performance.now()) >>> 0, true);
+  if (transport === 'rtc' && channel?.readyState === 'open') {
+    channel.send(packet.buffer);
+  } else if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 64) {
+    socket.send(packet.buffer);
   }
 }
 
@@ -115,6 +201,8 @@ function activateWsFallback(): void {
   if (channel?.readyState === 'open') return;
   hideGate();
   setTransport('ws');
+  sendFrame(true);
+  sendPing();
   navigator.vibrate?.(16);
 }
 
@@ -131,10 +219,17 @@ function teardownPeer(): void {
 function attachChannel(next: RTCDataChannel): void {
   channel = next;
   next.binaryType = 'arraybuffer';
+  next.onmessage = (event: MessageEvent) => {
+    if (event.data instanceof ArrayBuffer) {
+      handlePingEcho(event.data);
+    }
+  };
   next.onopen = () => {
     clearFallbackTimer();
     hideGate();
     setTransport('rtc');
+    sendFrame(true);
+    sendPing();
     navigator.vibrate?.(20);
   };
   next.onclose = () => {
@@ -266,9 +361,14 @@ function connect(code: string): void {
   if (preferredNode) params.set('node', preferredNode);
 
   const ws = new WebSocket(signalUrl(`?${params.toString()}`));
+  ws.binaryType = 'arraybuffer';
   socket = ws;
   ws.onopen = () => showGate(`Waiting for host in ${code}…`, false);
   ws.onmessage = (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      handlePingEcho(event.data);
+      return;
+    }
     const message = parseSignal(event.data);
     if (!message) return;
     void handleSignal(message).catch(() => {
@@ -302,6 +402,7 @@ function wireButtons(): void {
       element.setPointerCapture(event.pointerId);
       element.classList.add('active');
       heldButtons.add(bit);
+      sendFrame(true);
       if (vibe) navigator.vibrate?.(vibe);
     });
     const release = (event: PointerEvent): void => {
@@ -309,13 +410,17 @@ function wireButtons(): void {
         element.releasePointerCapture(event.pointerId);
       }
       element.classList.remove('active');
-      heldButtons.delete(bit);
+      if (heldButtons.delete(bit)) {
+        sendFrame(true);
+      }
     };
     element.addEventListener('pointerup', release);
     element.addEventListener('pointercancel', release);
     element.addEventListener('lostpointercapture', () => {
       element.classList.remove('active');
-      heldButtons.delete(bit);
+      if (heldButtons.delete(bit)) {
+        sendFrame(true);
+      }
     });
   }
 }
@@ -332,11 +437,19 @@ function wirePad(): void {
     const scale = length > 1 ? 1 / length : 1;
     const x = dx * scale;
     const y = dy * scale;
-    const dead = Math.hypot(x, y) < 0.15;
-    moveX = dead ? 0 : x;
-    moveY = dead ? 0 : y;
+    const mag = Math.hypot(x, y);
+    if (mag < 0.08) {
+      moveX = 0;
+      moveY = 0;
+    } else {
+      // Saturate full deflection at 75% stick travel for snappy touch response.
+      const boost = Math.min(1, (mag - 0.08) / 0.67) / mag;
+      moveX = Math.max(-1, Math.min(1, x * boost));
+      moveY = Math.max(-1, Math.min(1, y * boost));
+    }
     const travel = radius * 0.56;
     knob.style.transform = `translate(${x * travel}px, ${y * travel}px)`;
+    sendFrame(false);
   };
 
   const release = (event: PointerEvent): void => {
@@ -346,6 +459,7 @@ function wirePad(): void {
     moveY = 0;
     knob.style.transform = 'translate(0px, 0px)';
     pad.classList.remove('active');
+    sendFrame(true);
   };
 
   pad.addEventListener('pointerdown', (event) => {
@@ -395,27 +509,14 @@ function wireJoin(): void {
   }
 }
 
+// Keep-alive heartbeat so the host watchdog never clears a held stick/button.
 setInterval(() => {
-  if (transport === 'idle') return;
-  let buttons = 0;
-  for (const bit of heldButtons) buttons |= bit;
-  seq = (seq + 1) & 0xffff;
-  const frame: InputFrame = {
-    seq,
-    buttons,
-    moveX,
-    moveY,
-    aimX: moveX,
-    aimY: moveY,
-  };
-  const payload = encodeInput(frame);
+  sendFrame(true);
+}, HEARTBEAT_MS);
 
-  if (transport === 'rtc' && channel?.readyState === 'open') {
-    channel.send(payload.buffer as ArrayBuffer);
-  } else if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(payload.buffer as ArrayBuffer);
-  }
-}, SEND_INTERVAL_MS);
+setInterval(() => {
+  sendPing();
+}, PING_INTERVAL_MS);
 
 function preventMobileZoom(): void {
   const isFormTarget = (target: EventTarget | null): boolean =>

@@ -72,6 +72,7 @@ interface SeatMeta {
 
 const BASE_URL_KEY = 'colosseum.baseUrl';
 const STEP_MS = 1000 / 60;
+const BIN_PING = 0x03;
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
 ];
@@ -126,7 +127,13 @@ let reconnectTimer: number | null = null;
 
 const seatRegistry = new Map<number, SeatMeta>();
 const controllerLinks = new Map<number, ControllerLink>();
-const latestControllerInput = new Map<number, { frame: InputFrame; seq: number; at: number }>();
+const latestControllerInput = new Map<
+  number,
+  { frame: InputFrame; seq: number; at: number }
+>();
+const latchedButtons = new Map<number, number>();
+let lastHudKey = '';
+let lastMetricsTick = -1;
 
 let keyboardSeat: number | null = null;
 let keyboardClaimPending = false;
@@ -256,7 +263,10 @@ function initSimulation(seed: number): void {
     seed,
     history: 240,
   });
+  sim.snapshotsEnabled = peerNodes.size > 1;
   rollback = new RollbackSession(sim);
+  lastHudKey = '';
+  lastMetricsTick = -1;
 }
 
 function emitSeatEvent(event: SeatEvent, broadcast: boolean): void {
@@ -274,6 +284,7 @@ function dropControllerLink(seat: number): void {
   if (!link) return;
   controllerLinks.delete(seat);
   latestControllerInput.delete(seat);
+  latchedButtons.delete(seat);
   link.channel?.close();
   link.pc.close();
   renderSeatList();
@@ -293,6 +304,11 @@ function receiveControllerFrame(
   if (prev) {
     const delta = (frame.seq - prev.seq) & 0xffff;
     if (delta === 0 || delta >= 0x8000) return;
+  }
+  // Latch any pressed button bit until the next simulation tick consumes it so
+  // fast taps between 60 Hz ticks are never dropped.
+  if (frame.buttons !== 0) {
+    latchedButtons.set(seat, (latchedButtons.get(seat) ?? 0) | frame.buttons);
   }
   latestControllerInput.set(seat, {
     frame,
@@ -347,8 +363,13 @@ async function linkController(peer: string, seat: number): Promise<void> {
   }
   channel.binaryType = 'arraybuffer';
   channel.onmessage = (event: MessageEvent) => {
+    const buf = event.data as ArrayBuffer;
+    if (buf.byteLength === 5 && new Uint8Array(buf)[0] === BIN_PING) {
+      if (channel.readyState === 'open') channel.send(buf);
+      return;
+    }
     try {
-      const frame = decodeInput(event.data as ArrayBuffer);
+      const frame = decodeInput(buf);
       receiveControllerFrame(seat, frame, 'rtc');
     } catch {
       // Ignore malformed frame.
@@ -452,6 +473,7 @@ async function handleSignal(message: SignalMessage): Promise<void> {
     case 'node-joined': {
       if (message.peer) peerNodes.add(message.peer);
       if (message.primaryId) primaryNodeId = message.primaryId;
+      if (rollback) rollback.sim.snapshotsEnabled = peerNodes.size > 1;
       setStatus(`laptop ${message.peer} joined (${peerNodes.size} laptops synced)`);
       renderSeatList();
       break;
@@ -460,6 +482,7 @@ async function handleSignal(message: SignalMessage): Promise<void> {
     case 'node-left': {
       if (message.peer) peerNodes.delete(message.peer);
       if (message.primaryId) primaryNodeId = message.primaryId;
+      if (rollback) rollback.sim.snapshotsEnabled = peerNodes.size > 1;
       setStatus(`laptop ${message.peer} left (${peerNodes.size} online)`);
       renderSeatList();
       break;
@@ -690,9 +713,18 @@ function keyboardFrame(): InputFrame {
 function localInputForSeat(seat: number): InputFrame {
   if (seat === keyboardSeat) return keyboardFrame();
   const entry = latestControllerInput.get(seat);
-  if (!entry) return neutralInput();
-  if (performance.now() - entry.at > 250) return neutralInput();
-  return entry.frame;
+  const latched = latchedButtons.get(seat) ?? 0;
+  if (latched !== 0) latchedButtons.set(seat, 0);
+  if (!entry) {
+    return latched !== 0 ? { ...neutralInput(), buttons: latched } : neutralInput();
+  }
+  if (performance.now() - entry.at > 300) {
+    return latched !== 0 ? { ...neutralInput(), buttons: latched } : neutralInput();
+  }
+  if ((entry.frame.buttons | latched) === entry.frame.buttons) {
+    return entry.frame;
+  }
+  return { ...entry.frame, buttons: entry.frame.buttons | latched };
 }
 
 function stepSimulation(): void {
@@ -736,39 +768,46 @@ function renderHud(): void {
   const summary: HudSummary | undefined = sim.module.hud?.(sim.state);
 
   if (summary) {
-    scoresEl.innerHTML = '';
-    for (const item of summary.scores) {
-      const chip = document.createElement('div');
-      chip.className = item.alive ? 'score-chip' : 'score-chip dead';
-      const dot = document.createElement('span');
-      dot.className = 'score-dot';
-      dot.style.background = item.color ?? seatColor(item.seat);
-      const name = document.createElement('span');
-      name.textContent = item.label;
-      const val = document.createElement('span');
-      val.className = 'score-val';
-      val.textContent = String(item.score);
-      chip.append(dot, name, val);
-      scoresEl.append(chip);
-    }
+    const hudKey = JSON.stringify(summary);
+    if (hudKey !== lastHudKey) {
+      lastHudKey = hudKey;
+      scoresEl.innerHTML = '';
+      for (const item of summary.scores) {
+        const chip = document.createElement('div');
+        chip.className = item.alive ? 'score-chip' : 'score-chip dead';
+        const dot = document.createElement('span');
+        dot.className = 'score-dot';
+        dot.style.background = item.color ?? seatColor(item.seat);
+        const name = document.createElement('span');
+        name.textContent = item.label;
+        const val = document.createElement('span');
+        val.className = 'score-val';
+        val.textContent = String(item.score);
+        chip.append(dot, name, val);
+        scoresEl.append(chip);
+      }
 
-    const pillText = [summary.arena, summary.phase].filter(Boolean).join(' · ');
-    phasePill.textContent = pillText;
-    phasePill.classList.toggle('hidden', pillText === '');
+      const pillText = [summary.arena, summary.phase].filter(Boolean).join(' · ');
+      phasePill.textContent = pillText;
+      phasePill.classList.toggle('hidden', pillText === '');
 
-    if (summary.banner) {
-      bannerEl.classList.remove('hidden');
-      bannerEl.innerHTML = `<div class="banner-card"><strong>${summary.banner.title}</strong>${
-        summary.banner.subtitle ? `<span>${summary.banner.subtitle}</span>` : ''
-      }</div>`;
-    } else {
-      bannerEl.classList.add('hidden');
+      if (summary.banner) {
+        bannerEl.classList.remove('hidden');
+        bannerEl.innerHTML = `<div class="banner-card"><strong>${summary.banner.title}</strong>${
+          summary.banner.subtitle ? `<span>${summary.banner.subtitle}</span>` : ''
+        }</div>`;
+      } else {
+        bannerEl.classList.add('hidden');
+      }
     }
   }
 
-  const stats = rollback.stats();
-  const rbText = stats.rollbacks > 0 ? ` · rb ${stats.rollbacks}` : '';
-  metricsEl.textContent = `tick ${sim.tick}${rbText}`;
+  if (sim.tick - lastMetricsTick >= 15 || lastMetricsTick < 0) {
+    lastMetricsTick = sim.tick;
+    const stats = rollback.stats();
+    const rbText = stats.rollbacks > 0 ? ` · rb ${stats.rollbacks}` : '';
+    metricsEl.textContent = `tick ${sim.tick}${rbText}`;
+  }
 }
 
 function resize(): void {

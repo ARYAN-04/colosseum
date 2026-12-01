@@ -132,6 +132,7 @@ export class Simulation<S> {
   private _roster: SeatInfo[];
   private events: CollisionEvent[] = [];
   private snapshots: SerializedSnapshot<S>[] = [];
+  private _snapshotsEnabled = true;
   private destroyed = false;
 
   constructor(options: SimulationOptions<S>) {
@@ -183,6 +184,20 @@ export class Simulation<S> {
     return this._roster.length;
   }
 
+  get snapshotsEnabled(): boolean {
+    return this._snapshotsEnabled;
+  }
+
+  set snapshotsEnabled(enabled: boolean) {
+    if (this._snapshotsEnabled === enabled) return;
+    this._snapshotsEnabled = enabled;
+    if (enabled && !this.destroyed) {
+      this.snapshots = [this.capture()];
+    } else if (!enabled) {
+      this.snapshots = [];
+    }
+  }
+
   /** Advances exactly one fixed tick. */
   step(
     inputs: StepInputs = new Map(),
@@ -220,7 +235,9 @@ export class Simulation<S> {
     );
     this.events = events;
     this.tick += 1;
-    this.record(this.capture());
+    if (this._snapshotsEnabled) {
+      this.record(this.capture());
+    }
   }
 
   /**
