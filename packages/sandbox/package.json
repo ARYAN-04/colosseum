@@ -1,0 +1,16 @@
+{
+  "name": "@colosseum/sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./lint": "./src/lint/index.ts"
+  },
+  "dependencies": {
+    "@dimforge/rapier2d-deterministic-compat": "0.21.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}
