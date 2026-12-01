@@ -309,6 +309,10 @@ async function handleSignal(message: SignalMessage): Promise<void> {
         message.label,
       );
       roomLabel.textContent = joinedRoom || 'COLOSSEUM';
+      if (typeof RTCPeerConnection === 'undefined') {
+        activateWsFallback();
+        break;
+      }
       showGate('Linking with host…', false);
       clearFallbackTimer();
       fallbackTimer = window.setTimeout(activateWsFallback, WS_FALLBACK_DELAY_MS);

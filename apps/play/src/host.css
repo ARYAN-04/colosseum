@@ -305,6 +305,49 @@ canvas {
   border-radius: 12px;
 }
 
+.qr-mode {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  padding: 3px;
+  background: var(--paper-muted);
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+}
+
+.qr-mode.hidden {
+  display: none;
+}
+
+.qr-mode-btn {
+  flex: 1;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.qr-mode-btn.active {
+  background: var(--ink);
+  color: var(--paper-card);
+}
+
+.qr-url-preview {
+  display: block;
+  margin-top: 2px;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 10px;
+  color: var(--ink-soft);
+  word-break: break-all;
+}
+
 .qr {
   display: grid;
   place-items: center;

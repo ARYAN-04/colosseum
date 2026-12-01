@@ -97,6 +97,8 @@ const drawerToggleLabel = byId('drawer-toggle-label');
 const playerCountEl = byId('player-count');
 const nodeBadgeEl = byId('node-badge');
 const qrEl = byId('qr');
+const qrModeEl = byId('qr-mode');
+const qrUrlPreviewEl = byId('qr-url-preview');
 const seatsEl = byId('seats');
 const baseUrlInput = byId<HTMLInputElement>('base-url');
 const urlChipsEl = byId('url-chips');
@@ -168,6 +170,7 @@ function controllerUrl(): string {
 
 function renderQr(): void {
   qrEl.classList.toggle('empty', roomCode === '');
+  qrUrlPreviewEl.textContent = baseUrl.replace(/^https?:\/\//, '');
   qrEl.innerHTML = roomCode
     ? renderSVG(controllerUrl(), {
         border: 1,
@@ -177,6 +180,9 @@ function renderQr(): void {
         whiteColor: '#ffffff',
       })
     : '';
+  for (const btn of qrModeEl.querySelectorAll<HTMLButtonElement>('.qr-mode-btn')) {
+    btn.classList.toggle('active', btn.dataset.url === baseUrl);
+  }
 }
 
 function renderSeatList(): void {
@@ -890,10 +896,36 @@ async function discoverUrls(): Promise<void> {
   for (const url of detected?.urls ?? []) candidates.add(url);
   if (!isLoopbackUrl(location.origin)) candidates.add(location.origin);
 
+  const lanUrl = detected?.lanIps?.[0]
+    ? `http://${detected.lanIps[0]}:${location.port || '8080'}`
+    : '';
+  const tailscaleUrl =
+    detected?.publicUrl ||
+    (detected?.tailscaleIps?.[0]
+      ? `http://${detected.tailscaleIps[0]}:${location.port || '8080'}`
+      : '');
+
+  const modeChoices: Array<{ label: string; url: string }> = [];
+  if (lanUrl) modeChoices.push({ label: 'Wi-Fi LAN', url: lanUrl });
+  if (tailscaleUrl) modeChoices.push({ label: 'Tailscale', url: tailscaleUrl });
+
+  qrModeEl.innerHTML = '';
+  qrModeEl.classList.toggle('hidden', modeChoices.length < 2);
+  for (const choice of modeChoices) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'qr-mode-btn';
+    btn.dataset.url = choice.url;
+    btn.textContent = choice.label;
+    btn.addEventListener('click', () => setBaseUrl(choice.url, true));
+    qrModeEl.append(btn);
+  }
+
   const preferred =
-    (detected?.publicUrl && detected.publicUrl) ||
-    (!isLoopbackUrl(location.origin) ? location.origin : '') ||
     (saved && !isLoopbackUrl(saved) ? saved : '') ||
+    lanUrl ||
+    tailscaleUrl ||
+    (!isLoopbackUrl(location.origin) ? location.origin : '') ||
     detected?.urls?.[0] ||
     location.origin;
 
