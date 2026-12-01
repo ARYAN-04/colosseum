@@ -1,0 +1,7 @@
+node_modules/
+dist/
+bin/
+*.wasm.map
+.DS_Store
+*.log
+AGENTS.md

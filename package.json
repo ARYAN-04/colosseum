@@ -1,0 +1,24 @@
+{
+  "name": "colosseum",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.3.4",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "build": "pnpm --filter @colosseum/play build",
+    "preview": "bun run scripts/serve.ts",
+    "server": "go -C server run .",
+    "test": "bun test",
+    "test:go": "cd server && go test ./...",
+    "typecheck": "tsc --noEmit",
+    "lint:game": "bun run packages/sandbox/src/lint/cli.ts games/stickfight/src",
+    "check": "bun run typecheck && bun test && bun run lint:game"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.3"
+  }
+}
