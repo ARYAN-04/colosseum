@@ -320,8 +320,8 @@ function spawnSwingFx(state: StickState, f: FighterState, def: AttackDef): void 
     y: o.y,
     life: f.atk === 'hammer' ? 12 : 9,
     color: f.color,
-    angle: worldFrom,
-    extra: worldTo - worldFrom,
+    angle: (worldFrom + worldTo) / 2,
+    extra: Math.abs(worldTo - worldFrom),
     size: def.reach,
   });
 }

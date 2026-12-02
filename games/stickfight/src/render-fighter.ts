@@ -1,6 +1,6 @@
 import { clamp, datan2, dcos, dsin, PI } from '@colosseum/sandbox';
 import type { World } from '@dimforge/rapier2d-deterministic-compat';
-import { ATTACKS, BODY, GOLD, INK, PAPER, RULES, WEAPONS } from './constants';
+import { ATTACKS, BODY, GOLD, INK, PAPER, WEAPONS } from './constants';
 import type { FighterState, WeaponKind } from './types';
 
 /** 2-bone inverse kinematics for limbs (world units, y up). */
@@ -105,7 +105,11 @@ export function drawWeaponShape(
   g.save();
   g.translate(x, -y);
   g.rotate(-angle);
-  g.scale(scale, scale);
+  if (dcos(angle) < 0) {
+    g.scale(scale, -scale);
+  } else {
+    g.scale(scale, scale);
+  }
 
   if (pulse > 0) {
     g.save();
@@ -375,12 +379,11 @@ function drawHead(
     g.strokeStyle = PAPER;
     g.lineWidth = 0.042;
     g.lineCap = 'round';
-    const d = f.facing;
     g.beginPath();
-    g.moveTo(exOff - 0.07, ey - 0.025 * d);
-    g.lineTo(exOff - 0.01, ey + 0.015 * d);
-    g.moveTo(exOff + 0.02, ey + 0.015 * d);
-    g.lineTo(exOff + 0.08, ey - 0.025 * d);
+    g.moveTo(exOff - 0.075, ey - 0.025);
+    g.lineTo(exOff - 0.015, ey + 0.015);
+    g.moveTo(exOff + 0.075, ey - 0.025);
+    g.lineTo(exOff + 0.015, ey + 0.015);
     g.stroke();
   } else {
     g.fillStyle = PAPER;
@@ -524,6 +527,8 @@ export function drawFighter(
   g.scale(sx, sy);
 
   const dir = f.faceBlend >= 0 ? 1 : -1;
+  const atkWorldX = f.atkDirX * f.facing;
+  const atkWorldY = f.atkDirY;
   const hipX = 0;
   const hipY = BODY.hipY;
   const shX = f.faceBlend * 0.04;
@@ -549,8 +554,8 @@ export function drawFighter(
       1,
     );
     const ext = t < 0.55 ? clamp(t / 0.3, 0, 1) : clamp((1 - t) / 0.45, 0, 1);
-    fFootX = f.atkDirX * (0.25 + ext * 0.72);
-    fFootY = hipY + f.atkDirY * (0.2 + ext * 0.55) + 0.1 * ext;
+    fFootX = atkWorldX * (0.25 + ext * 0.72);
+    fFootY = hipY + atkWorldY * (0.2 + ext * 0.55) + 0.1 * ext;
     bFootX = -0.22 * dir;
     bFootY = footBaseY;
   } else if (f.atk === 'stomp') {
@@ -600,11 +605,11 @@ export function drawFighter(
     weaponAngle = dir > 0 ? 1.35 : PI - 1.35;
   } else if (f.atk !== '') {
     const elapsed = tick - f.atkStart;
-    const baseAngle = datan2(f.atkDirY, f.atkDirX);
+    const baseAngle = datan2(atkWorldY, atkWorldX);
     if (f.atk === 'shoot') {
       const recoil = elapsed < 4 ? (4 - elapsed) * 0.04 : 0;
-      fHandX = f.atkDirX * (0.48 - recoil);
-      fHandY = shY + f.atkDirY * (0.48 - recoil);
+      fHandX = atkWorldX * (0.48 - recoil);
+      fHandY = shY + atkWorldY * (0.48 - recoil);
       bHandX = -0.18 * dir;
       bHandY = shY - 0.2;
       weaponAngle = baseAngle;
@@ -620,10 +625,10 @@ export function drawFighter(
               ? 0.56
               : 0.56 *
                 (1 - (elapsed - def.windup - def.active) / Math.max(1, def.recovery));
-        fHandX = f.atkDirX * (0.26 + thrust);
-        fHandY = shY + f.atkDirY * (0.26 + thrust);
-        bHandX = f.atkDirX * (-0.1 + thrust * 0.5);
-        bHandY = shY + f.atkDirY * (-0.1 + thrust * 0.5);
+        fHandX = atkWorldX * (0.26 + thrust);
+        fHandY = shY + atkWorldY * (0.26 + thrust);
+        bHandX = atkWorldX * (-0.1 + thrust * 0.5);
+        bHandY = shY + atkWorldY * (-0.1 + thrust * 0.5);
         weaponAngle = baseAngle;
       } else if (f.atk === 'jab' || f.atk === 'cross' || f.atk === 'uppercut') {
         const ext =
@@ -635,13 +640,13 @@ export function drawFighter(
                 (1 - (elapsed - def.windup - def.active) / Math.max(1, def.recovery));
         const useBack = f.atk === 'cross';
         if (useBack) {
-          bHandX = f.atkDirX * (0.18 + ext);
-          bHandY = shY + f.atkDirY * (0.18 + ext);
+          bHandX = atkWorldX * (0.18 + ext);
+          bHandY = shY + atkWorldY * (0.18 + ext);
           fHandX = -0.1 * dir;
           fHandY = shY - 0.12;
         } else {
-          fHandX = f.atkDirX * (0.18 + ext);
-          fHandY = shY + f.atkDirY * (0.18 + ext);
+          fHandX = atkWorldX * (0.18 + ext);
+          fHandY = shY + atkWorldY * (0.18 + ext);
           bHandX = -0.22 * dir;
           bHandY = shY - 0.14;
         }
@@ -660,7 +665,7 @@ export function drawFighter(
                 Math.max(1, total - def.windup - def.active));
         }
         const arc = def.arcFrom + (def.arcTo - def.arcFrom) * frac;
-        weaponAngle = baseAngle + arc * swingSign * (f.facing >= 0 ? 1 : -1);
+        weaponAngle = baseAngle + arc * swingSign * f.facing;
         fHandX = dcos(weaponAngle) * 0.42;
         fHandY = shY + dsin(weaponAngle) * 0.42;
         bHandX = dcos(weaponAngle) * 0.22 - 0.08 * dir;
@@ -691,10 +696,11 @@ export function drawFighter(
 
   const legLen = 0.36;
   const armLen = 0.3;
-  const bLeg = solveIK(hipX, hipY, bFootX, bFootY, legLen, legLen, -dir);
-  const fLeg = solveIK(hipX, hipY, fFootX, fFootY, legLen, legLen, -dir);
-  const bArm = solveIK(shX, shY, bHandX, bHandY, armLen, armLen, dir);
-  const fArm = solveIK(shX, shY, fHandX, fHandY, armLen, armLen, dir);
+  // World y-up: positive bend curves knees forward (+dir) and negative bends elbows down/back (-dir).
+  const bLeg = solveIK(hipX, hipY, bFootX, bFootY, legLen, legLen, dir);
+  const fLeg = solveIK(hipX, hipY, fFootX, fFootY, legLen, legLen, dir);
+  const bArm = solveIK(shX, shY, bHandX, bHandY, armLen, armLen, -dir);
+  const fArm = solveIK(shX, shY, fHandX, fHandY, armLen, armLen, -dir);
 
   limbChain(g, hipX, hipY, bLeg.mx, bLeg.my, bLeg.ex, bLeg.ey, 0.115, bodyColor);
   limbChain(g, shX, shY, bArm.mx, bArm.my, bArm.ex, bArm.ey, 0.105, bodyColor);
@@ -720,22 +726,20 @@ export function drawFighter(
     g.lineWidth = inParry ? 0.13 : 0.08;
     g.globalAlpha = inParry ? 0.92 : 0.7;
     g.beginPath();
-    g.arc(0, -0.05, 0.85, -(center + 0.85), -(center - 0.85), true);
+    g.arc(0, -0.05, 0.85, -center - 0.85, -center + 0.85, false);
     g.stroke();
 
     g.strokeStyle = INK;
     g.lineWidth = 0.035;
     g.beginPath();
-    g.arc(0, -0.05, 0.91, -(center + 0.85), -(center - 0.85), true);
+    g.arc(0, -0.05, 0.91, -center - 0.85, -center + 0.85, false);
     g.stroke();
     g.restore();
   }
 
   g.restore();
 
-  const barY = -(f.y + BODY.headY + 0.44);
-  const hpFrac = clamp(f.health / RULES.maxHealth, 0, 1);
-  const damaged = hpFrac < 0.99;
+  const labelY = -(f.y + BODY.headY + 0.36);
 
   g.save();
   g.font = '800 0.28px system-ui, -apple-system, sans-serif';
@@ -743,21 +747,9 @@ export function drawFighter(
   g.textBaseline = 'bottom';
   g.lineWidth = 0.06;
   g.strokeStyle = PAPER;
-  g.strokeText(f.label, f.x, barY - (damaged ? 0.14 : 0.02));
+  g.strokeText(f.label, f.x, labelY);
   g.fillStyle = f.color;
-  g.fillText(f.label, f.x, barY - (damaged ? 0.14 : 0.02));
-
-  if (damaged || f.ammo > 0) {
-    const bw = 0.96;
-    const bh = 0.11;
-    g.globalAlpha = damaged ? 0.95 : 0.45;
-    g.fillStyle = INK;
-    g.fillRect(f.x - bw / 2 - 0.025, barY - bh / 2 - 0.025, bw + 0.05, bh + 0.05);
-    g.fillStyle = '#d6d1c4';
-    g.fillRect(f.x - bw / 2, barY - bh / 2, bw, bh);
-    g.fillStyle = hpFrac > 0.35 ? f.color : '#d62828';
-    g.fillRect(f.x - bw / 2, barY - bh / 2, bw * hpFrac, bh);
-  }
+  g.fillText(f.label, f.x, labelY);
 
   if ((f.weapon === 'knives' || f.weapon === 'blaster') && f.ammo > 0) {
     const maxAmmo = WEAPONS[f.weapon].ammo;
@@ -765,7 +757,7 @@ export function drawFighter(
     const pipR = 0.036;
     const spacing = 0.1;
     const startX = f.x - ((count - 1) * spacing) / 2;
-    const pipY = barY + 0.13;
+    const pipY = labelY + 0.12;
     for (let i = 0; i < count; i++) {
       g.fillStyle = GOLD;
       g.strokeStyle = INK;
