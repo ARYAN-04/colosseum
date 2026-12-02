@@ -1,543 +1,359 @@
-import type {
-  GameModule,
-  HudSummary,
-  InitContext,
-  InputFrame,
-  RenderContext,
-  TickContext,
-} from '@colosseum/sandbox';
 import {
-  BTN_ATTACK,
-  BTN_GUARD,
-  BTN_JUMP,
+  BTN_START,
   clamp,
-  dcos,
-  dsin,
-  hasButton,
   neutralInput,
-  normalize,
+  type GameModule,
+  type HudSummary,
+  type InitContext,
+  type InputFrame,
+  type TickContext,
 } from '@colosseum/sandbox';
-import type { UnitImpulseJoint } from '@dimforge/rapier2d-deterministic-compat';
 import {
-  ARENA,
-  BODY,
-  COMBAT,
-  MOTOR,
-  MOVE,
-  SPAWN,
-  spawnXOf,
-} from './constants';
+  ARENAS,
+  arenaDef,
+  buildArena,
+  touchesHazard,
+  updateArena,
+} from './arenas';
+import { botInput, newBot } from './bot';
 import {
-  createArena,
-  createFighter,
-  removeFighter,
-  resetFighter,
-  setFighterEnabled,
-} from './rig';
-import { renderStickfight, seatPalette } from './render';
-import type { FighterState, StickState } from './types';
-
-function fighterBySeat(
-  state: StickState,
-  seat: number,
-): FighterState | undefined {
-  return state.fighters.find((f) => f.seat === seat);
-}
-
-function isGrounded(
-  ctx: TickContext<StickState>,
-  fighter: FighterState,
-): boolean {
-  const body = ctx.world.getRigidBody(fighter.rig.torso);
-  if (!body) return false;
-  const position = body.translation();
-  for (const offset of [-0.22, 0.22]) {
-    const ray = new ctx.rapier.Ray(
-      { x: position.x + offset, y: position.y - 0.35 },
-      { x: 0, y: -1 },
-    );
-    const hit = ctx.world.castRayAndGetNormal(
-      ray,
-      0.85,
-      true,
-      undefined,
-      undefined,
-      undefined,
-      body,
-    );
-    if (hit && hit.normal.y > 0.5) return true;
-  }
-  return false;
-}
-
-function bodyBelongsTo(fighter: FighterState, bodyHandle: number): boolean {
-  const rig = fighter.rig;
-  return (
-    bodyHandle === rig.torso ||
-    bodyHandle === rig.head ||
-    bodyHandle === rig.upperBack ||
-    bodyHandle === rig.foreBack ||
-    bodyHandle === rig.upperFront ||
-    bodyHandle === rig.foreFront
-  );
-}
-
-function addEffect(
-  state: StickState,
-  x: number,
-  y: number,
-  tick: number,
-  kind: 'hit' | 'ko' | 'respawn',
-  seat: number,
-): void {
-  state.effects.push({ x, y, tick, kind, seat });
-}
-
-function killFighter(
-  ctx: TickContext<StickState>,
-  fighter: FighterState,
-  killerSeat: number,
-): void {
-  if (!fighter.alive) return;
-  const body = ctx.world.getRigidBody(fighter.rig.torso);
-  const position = body?.translation() ?? { x: 0, y: 0 };
-  fighter.alive = false;
-  fighter.health = 0;
-  fighter.deaths += 1;
-  fighter.respawnAt = ctx.tick + COMBAT.respawnTicks;
-  setFighterEnabled(ctx.world, fighter, false);
-  addEffect(ctx.state, position.x, position.y, ctx.tick, 'ko', killerSeat);
-
-  if (killerSeat >= 0 && killerSeat !== fighter.seat) {
-    const killer = fighterBySeat(ctx.state, killerSeat);
-    if (killer) {
-      killer.kills += 1;
-      if (killer.kills >= COMBAT.killsToWin && ctx.state.winner < 0) {
-        ctx.state.winner = killerSeat;
-        ctx.state.matchResetAt = ctx.tick + COMBAT.matchResetTicks;
-      }
-    }
-  }
-}
-
-function applyHit(
-  ctx: TickContext<StickState>,
-  attacker: FighterState,
-  target: FighterState,
-  otherColliderHandle: number,
-): void {
-  const otherCollider = ctx.world.getCollider(otherColliderHandle);
-  if (!otherCollider) return;
-  const parent = otherCollider.parent();
-  if (!parent) return;
-  if (!bodyBelongsTo(target, parent.handle as number)) return;
-
-  const sword = ctx.world.getRigidBody(attacker.rig.sword);
-  if (!sword) return;
-  const angle = sword.rotation();
-  const angular = sword.angvel();
-  const velocity = sword.linvel();
-  const tipRadius = attacker.side * BODY.swordHalfHeight;
-  const rx = -dsin(angle) * tipRadius;
-  const ry = dcos(angle) * tipRadius;
-  const tipVx = velocity.x - angular * ry;
-  const tipVy = velocity.y + angular * rx;
-  const speed = Math.min(40, Math.sqrt(tipVx * tipVx + tipVy * tipVy));
-
-  const headshot = (parent.handle as number) === target.rig.head;
-  const guarding = target.guard;
-  let damage = Math.min(34, 13 + speed * 1.45);
-  if (headshot) damage *= 1.35;
-  if (guarding) damage *= 0.35;
-
-  target.health -= damage;
-  target.stunUntil = ctx.tick + (guarding ? 6 : COMBAT.hitStunTicks);
-  target.hitBySwing = attacker.lastSwingId;
-
-  const attackerBody = ctx.world.getRigidBody(attacker.rig.torso);
-  const targetBody = ctx.world.getRigidBody(target.rig.torso);
-  if (attackerBody && targetBody) {
-    const from = attackerBody.translation();
-    const to = targetBody.translation();
-    const direction = normalize(
-      to.x - from.x,
-      to.y - from.y,
-      attacker.side,
-      0,
-    );
-    const impulse = (1.8 + damage * 0.07) * (guarding ? 0.45 : 1);
-    targetBody.applyImpulse(
-      { x: direction.x * impulse, y: direction.y * impulse + 1.1 },
-      true,
-    );
-    addEffect(ctx.state, to.x, to.y + 0.2, ctx.tick, 'hit', attacker.seat);
-  }
-
-  if (target.health <= 0) killFighter(ctx, target, attacker.seat);
-}
-
-function bodyHandles(fighter: FighterState): number[] {
-  const rig = fighter.rig;
-  return [
-    rig.torso,
-    rig.head,
-    rig.upperBack,
-    rig.foreBack,
-    rig.upperFront,
-    rig.foreFront,
-  ];
-}
-
-/**
- * Stationary overlaps do not emit "started" events, so an active swing also
- * checks intersections directly. This keeps point-blank hits reliable.
- */
-function swordOverlap(
-  ctx: TickContext<StickState>,
-  attacker: FighterState,
-  target: FighterState,
-): number | null {
-  const sword = ctx.world.getCollider(attacker.swordCollider);
-  if (!sword) return null;
-  for (const handle of bodyHandles(target)) {
-    const body = ctx.world.getRigidBody(handle);
-    if (!body) continue;
-    for (let i = 0; i < body.numColliders(); i++) {
-      const collider = body.collider(i);
-      if (ctx.world.intersectionPair(sword, collider)) {
-        return collider.handle as number;
-      }
-    }
-  }
-  return null;
-}
-
-function handleCollisions(ctx: TickContext<StickState>): void {
-  for (const event of ctx.events) {
-    if (!event.started) continue;
-    for (const attacker of ctx.state.fighters) {
-      if (!attacker.alive) continue;
-      if (ctx.tick > attacker.attackUntil) continue;
-      if (attacker.lastSwingId < 0) continue;
-      if (
-        event.a !== attacker.swordCollider &&
-        event.b !== attacker.swordCollider
-      ) {
-        continue;
-      }
-      const other =
-        event.a === attacker.swordCollider ? event.b : event.a;
-      for (const target of ctx.state.fighters) {
-        if (target.seat === attacker.seat || !target.alive) continue;
-        if (target.hitBySwing === attacker.lastSwingId) continue;
-        applyHit(ctx, attacker, target, other);
-      }
-    }
-  }
-
-  for (const attacker of ctx.state.fighters) {
-    if (!attacker.alive) continue;
-    if (ctx.tick > attacker.attackUntil) continue;
-    if (attacker.lastSwingId < 0) continue;
-    for (const target of ctx.state.fighters) {
-      if (target.seat === attacker.seat || !target.alive) continue;
-      if (target.hitBySwing === attacker.lastSwingId) continue;
-      const hit = swordOverlap(ctx, attacker, target);
-      if (hit !== null) applyHit(ctx, attacker, target, hit);
-    }
-  }
-}
-
-function updateMotors(
-  ctx: TickContext<StickState>,
-  fighter: FighterState,
-): void {
-  const attacking =
-    ctx.tick >= fighter.attackStart && ctx.tick < fighter.attackUntil;
-  const shoulder = ctx.world.getImpulseJoint(
-    fighter.joints.shoulderFront,
-  ) as UnitImpulseJoint | null;
-  const elbow = ctx.world.getImpulseJoint(
-    fighter.joints.elbowFront,
-  ) as UnitImpulseJoint | null;
-  const wrist = ctx.world.getImpulseJoint(
-    fighter.joints.wrist,
-  ) as UnitImpulseJoint | null;
-  if (!shoulder || !elbow || !wrist) return;
-
-  if (attacking) {
-    wrist.configureMotorVelocity(
-      -fighter.side * COMBAT.swingVelocity,
-      COMBAT.swingTorqueFactor,
-    );
-    return;
-  }
-
-  shoulder.configureMotorPosition(
-    MOTOR.shoulder.pose,
-    MOTOR.shoulder.stiffness,
-    MOTOR.shoulder.damping,
-  );
-  elbow.configureMotorPosition(
-    MOTOR.elbow.pose,
-    MOTOR.elbow.stiffness,
-    MOTOR.elbow.damping,
-  );
-  wrist.configureMotorPosition(
-    -fighter.side * MOTOR.wrist.pose,
-    MOTOR.wrist.stiffness,
-    MOTOR.wrist.damping,
-  );
-}
-
-function driveFighter(
-  ctx: TickContext<StickState>,
-  fighter: FighterState,
-  input: InputFrame,
-): void {
-  const body = ctx.world.getRigidBody(fighter.rig.torso);
-  if (!body) return;
-
-  const pressed = input.buttons & ~fighter.prevButtons;
-  fighter.prevButtons = input.buttons;
-  fighter.guard = hasButton(input, BTN_GUARD);
-  fighter.grounded = isGrounded(ctx, fighter);
-
-  const stunned = ctx.tick < fighter.stunUntil;
-  const frozen = ctx.state.winner >= 0;
-  const velocity = body.linvel();
-  let vx = velocity.x;
-  let vy = velocity.y;
-
-  if (!stunned && !frozen) {
-    const target = clamp(input.moveX, -1, 1) * MOVE.speed;
-    const control = fighter.grounded ? MOVE.groundControl : MOVE.airControl;
-    vx += (target - vx) * control;
-    if (fighter.grounded && (pressed & BTN_JUMP) !== 0) {
-      vy = MOVE.jumpVelocity;
-      fighter.grounded = false;
-    }
-  }
-  body.setLinvel({ x: vx, y: vy }, true);
-
-  const angle = body.rotation();
-  const torque = clamp(
-    -MOVE.uprightStiffness * dsin(angle) - MOVE.uprightDamping * body.angvel(),
-    -MOVE.maxUprightTorque,
-    MOVE.maxUprightTorque,
-  );
-  body.addTorque(torque, true);
-
-  if (
-    !stunned &&
-    !frozen &&
-    (pressed & BTN_ATTACK) !== 0 &&
-    ctx.tick >= fighter.cooldownUntil
-  ) {
-    fighter.lastSwingId = ctx.state.nextSwingId;
-    ctx.state.nextSwingId += 1;
-    fighter.attackStart = ctx.tick;
-    fighter.attackUntil = ctx.tick + COMBAT.attackTicks;
-    fighter.cooldownUntil = ctx.tick + COMBAT.attackCooldownTicks;
-  }
-
-  updateMotors(ctx, fighter);
-}
-
-function botInput(
-  ctx: TickContext<StickState>,
-  fighter: FighterState,
-): InputFrame {
-  const selfBody = ctx.world.getRigidBody(fighter.rig.torso);
-  if (!selfBody) return neutralInput();
-  const selfPos = selfBody.translation();
-
-  let nearestDist = 9999;
-  let targetDx = 0;
-  for (const other of ctx.state.fighters) {
-    if (other.seat === fighter.seat || !other.alive) continue;
-    const body = ctx.world.getRigidBody(other.rig.torso);
-    if (!body) continue;
-    const dx = body.translation().x - selfPos.x;
-    const dist = Math.abs(dx);
-    if (dist < nearestDist) {
-      nearestDist = dist;
-      targetDx = dx;
-    }
-  }
-  if (nearestDist > 500) return neutralInput();
-
-  let moveX = 0;
-  if (nearestDist > 1.35) moveX = targetDx > 0 ? 0.75 : -0.75;
-  else if (nearestDist < 0.7) moveX = targetDx > 0 ? -0.45 : 0.45;
-
-  let buttons = 0;
-  if (nearestDist < 1.9 && ctx.tick >= fighter.cooldownUntil && ctx.rng.chance(0.14)) {
-    buttons |= BTN_ATTACK;
-  }
-  if (fighter.grounded && ctx.rng.chance(0.012)) {
-    buttons |= BTN_JUMP;
-  }
-  if (nearestDist < 2.2 && ctx.rng.chance(0.1)) {
-    buttons |= BTN_GUARD;
-  }
-  return { seq: ctx.tick & 0xffff, buttons, moveX, moveY: 0, aimX: 0, aimY: 0 };
-}
-
-function handleSeatEvents(ctx: TickContext<StickState>): void {
-  for (const event of ctx.seatEvents) {
-    if (event.type === 'leave') {
-      const idx = ctx.state.fighters.findIndex((f) => f.seat === event.seat);
-      if (idx >= 0) {
-        removeFighter(ctx.world, ctx.state.fighters[idx]!);
-        ctx.state.fighters.splice(idx, 1);
-      }
-    } else {
-      const existing = fighterBySeat(ctx.state, event.seat);
-      if (!existing) {
-        ctx.state.fighters.push(
-          createFighter(
-            ctx,
-            event.seat,
-            ctx.state.spawnX,
-            event.kind,
-            event.label,
-          ),
-        );
-        ctx.state.fighters.sort((a, b) => a.seat - b.seat);
-      } else {
-        existing.kind = event.kind;
-        existing.label = event.label;
-      }
-    }
-  }
-}
-
-function updateFighters(ctx: TickContext<StickState>): void {
-  const bySeat = new Map<number, InputFrame>();
-  for (const entry of ctx.seatInputs) {
-    bySeat.set(entry.seat, entry.frame);
-  }
-  for (const fighter of ctx.state.fighters) {
-    if (!fighter.alive) continue;
-    const input =
-      fighter.kind === 'bot'
-        ? botInput(ctx, fighter)
-        : (bySeat.get(fighter.seat) ?? neutralInput());
-    driveFighter(ctx, fighter, input);
-  }
-}
-
-function checkFalls(ctx: TickContext<StickState>): void {
-  for (const fighter of ctx.state.fighters) {
-    if (!fighter.alive) continue;
-    const body = ctx.world.getRigidBody(fighter.rig.torso);
-    if (!body) continue;
-    if (body.translation().y < ARENA.killY) killFighter(ctx, fighter, -1);
-  }
-}
-
-function updateRespawns(ctx: TickContext<StickState>): void {
-  if (ctx.state.winner >= 0) return;
-  for (const fighter of ctx.state.fighters) {
-    if (fighter.alive) continue;
-    if (ctx.tick < fighter.respawnAt) continue;
-    resetFighter(ctx.world, fighter, ctx.state.spawnX);
-    addEffect(
-      ctx.state,
-      spawnXOf(fighter.seat, ctx.state.spawnX),
-      1,
-      ctx.tick,
-      'respawn',
-      fighter.seat,
-    );
-  }
-}
-
-function resetMatch(ctx: TickContext<StickState>): void {
-  for (const fighter of ctx.state.fighters) {
-    fighter.kills = 0;
-    fighter.deaths = 0;
-    resetFighter(ctx.world, fighter, ctx.state.spawnX);
-  }
-  ctx.state.winner = -1;
-  ctx.state.matchResetAt = -1;
-  ctx.state.effects = [];
-}
-
-function tick(state: StickState, ctx: TickContext<StickState>): void {
-  handleSeatEvents(ctx);
-  handleCollisions(ctx);
-  updateFighters(ctx);
-  checkFalls(ctx);
-
-  if (
-    state.winner >= 0 &&
-    state.matchResetAt >= 0 &&
-    ctx.tick >= state.matchResetAt
-  ) {
-    resetMatch(ctx);
-  } else {
-    updateRespawns(ctx);
-  }
-
-  const living = state.effects.filter((effect) => ctx.tick - effect.tick < 28);
-  state.effects = living.slice(-32);
-}
+  killFighter,
+  updateAttacks,
+  updateItems,
+  updateProjectiles,
+} from './combat';
+import { updateCamera } from './camera';
+import { BODY, RULES } from './constants';
+import { createFighter, spawnFighter } from './fighter';
+import { addEffect, dust, pruneEffects, shake } from './fx';
+import { driveFighter, recordInput } from './movement';
+import { renderStickfight } from './render';
+import { handleSeatEvents, updateRounds } from './rounds';
+import type { FrozenBody, StickState } from './types';
 
 export interface StickfightOptions {
-  /** Half-distance between the two spawn points, in metres. */
-  spawnX?: number;
+  /** Pin a specific arena index (0..ARENAS.length-1). Omit to rotate. */
+  arena?: number;
+  /** Whether to rotate arenas between rounds (default true). */
+  rotate?: boolean;
+  /** Whether to spawn initial and sky-drop weapons (default true). */
+  drops?: boolean;
+}
+
+function collectDynamicHandles(state: StickState): number[] {
+  const handles: number[] = [];
+  for (const f of state.fighters) {
+    if (!f.active) continue;
+    handles.push(f.rig.torso);
+    for (const part of f.rig.parts) handles.push(part);
+  }
+  for (const item of state.items) handles.push(item.body);
+  for (const crumble of state.arena.crumbles) {
+    if (crumble.stage === 2) handles.push(crumble.body);
+  }
+  return handles;
+}
+
+function freezeBodies(ctx: TickContext<StickState>): void {
+  const state = ctx.state;
+  if (state.frozen.length === 0) {
+    const handles = collectDynamicHandles(state);
+    for (const h of handles) {
+      const b = ctx.world.getRigidBody(h);
+      if (!b || !b.isEnabled()) continue;
+      const p = b.translation();
+      const v = b.linvel();
+      const entry: FrozenBody = {
+        h,
+        x: p.x,
+        y: p.y,
+        a: b.rotation(),
+        vx: v.x,
+        vy: v.y,
+        w: b.angvel(),
+      };
+      state.frozen.push(entry);
+    }
+  }
+  for (const fb of state.frozen) {
+    const b = ctx.world.getRigidBody(fb.h);
+    if (!b || !b.isEnabled()) continue;
+    b.setTranslation({ x: fb.x, y: fb.y }, true);
+    b.setRotation(fb.a, true);
+    b.setLinvel({ x: 0, y: 0 }, true);
+    b.setAngvel(0, true);
+  }
+}
+
+function thawBodies(ctx: TickContext<StickState>): void {
+  const state = ctx.state;
+  for (const fb of state.frozen) {
+    const b = ctx.world.getRigidBody(fb.h);
+    if (!b || !b.isEnabled()) continue;
+    b.setTranslation({ x: fb.x, y: fb.y }, true);
+    b.setRotation(fb.a, true);
+    b.setLinvel({ x: fb.vx, y: fb.vy }, true);
+    b.setAngvel(fb.w, true);
+  }
+  state.frozen = [];
+}
+
+function killerCredit(
+  f: { lastHitBy: number; lastHitTick: number },
+  tick: number,
+): number {
+  return f.lastHitBy >= 0 && tick - f.lastHitTick <= RULES.killCreditTicks
+    ? f.lastHitBy
+    : -1;
+}
+
+function phaseLabel(state: StickState): string {
+  switch (state.phase) {
+    case 'empty':
+      return 'WAITING';
+    case 'practice':
+      return 'PRACTICE';
+    case 'fight':
+      return `ROUND ${state.round}`;
+    case 'ko':
+      return 'KO!';
+    case 'victory':
+      return 'VICTORY';
+  }
 }
 
 export function createStickfight(
   options: StickfightOptions = {},
 ): GameModule<StickState> {
-  const spawnX = options.spawnX ?? SPAWN.x;
+  const fixedArena =
+    options.arena !== undefined
+      ? ((options.arena % ARENAS.length) + ARENAS.length) % ARENAS.length
+      : -1;
+  const rotateArenas = options.rotate ?? true;
+  const weaponDrops = options.drops ?? true;
+
   return {
     name: 'stickfight',
+
     init(ctx: InitContext): StickState {
-      createArena(ctx);
-      const fighters: FighterState[] = [];
-      for (const entry of ctx.roster) {
-        fighters.push(
-          createFighter(ctx, entry.seat, spawnX, entry.kind, entry.label),
-        );
-      }
-      return {
-        spawnX,
-        winner: -1,
-        matchResetAt: -1,
-        nextSwingId: 0,
-        fighters,
+      const startIndex = fixedArena >= 0 ? fixedArena : 0;
+      const arena = buildArena(ctx, startIndex, ctx.tick);
+      const def = ARENAS[startIndex] ?? ARENAS[0]!;
+      const [vl, vb, vr, vt] = def.view;
+
+      const state: StickState = {
+        phase: 'empty',
+        phaseUntil: ctx.tick + RULES.attractRotate,
+        round: 0,
+        arenaBag: [],
+        arena,
+        fighters: [],
+        items: [],
+        projectiles: [],
         effects: [],
+        nextId: 1,
+        hitstop: 0,
+        frozen: [],
+        cam: {
+          x: (vl + vr) / 2,
+          y: (vb + vt) / 2,
+          w: vr - vl,
+          h: vt - vb,
+          shake: 0,
+          shakeX: 0,
+          shakeY: 0,
+        },
+        banner: null,
+        roundWinner: -1,
+        matchWinner: -1,
+        nextDropAt: ctx.tick + 180,
+        tick: ctx.tick,
+        fixedArena,
+        rotateArenas,
+        weaponDrops,
       };
+
+      const roster = ctx.roster;
+      for (let i = 0; i < roster.length; i++) {
+        const info = roster[i]!;
+        const base = def.spawns[i % def.spawns.length]!;
+        const lap = Math.floor(i / def.spawns.length);
+        const x = base[0] + (lap % 2 === 0 ? 1 : -1) * 0.5 * lap;
+        const y = base[1] + lap * 0.05;
+        const f = createFighter(ctx, info.seat, info.kind, info.label, x, y);
+        spawnFighter(ctx, f, x, y, ctx.tick);
+        state.fighters.push(f);
+      }
+      state.fighters.sort((a, b) => a.seat - b.seat);
+
+      if (state.fighters.length === 1) {
+        state.phase = 'practice';
+        state.banner = {
+          title: 'PRACTICE',
+          subtitle: 'ADD A BOT OR A FRIEND TO START',
+          until: ctx.tick + 150,
+        };
+      } else if (state.fighters.length >= 2) {
+        state.phase = 'fight';
+        state.round = 1;
+        state.phaseUntil = -1;
+        state.banner = {
+          title: 'ROUND 1',
+          subtitle: `${def.name} · FIGHT!`,
+          until: ctx.tick + RULES.roundIntro,
+        };
+      } else {
+        state.banner = {
+          title: 'STICK FIGHT',
+          subtitle: 'SCAN THE QR · ADD A BOT · PRESS + KEYBOARD',
+          until: -1,
+        };
+      }
+
+      updateCamera(state, true);
+      return state;
     },
+
     tick(ctx: TickContext<StickState>): void {
-      tick(ctx.state, ctx);
-    },
-    render(ctx: RenderContext<StickState>): void {
-      renderStickfight(ctx);
-    },
-    hud(state: StickState): HudSummary {
-      const winner =
-        state.winner >= 0 ? fighterBySeat(state, state.winner) : undefined;
-      return {
-        arena: 'ARENA',
-        phase: state.winner >= 0 ? 'VICTORY' : 'BRAWL',
-        scores: state.fighters.map((fighter) => ({
-          seat: fighter.seat,
-          label: fighter.label,
-          score: fighter.kills,
-          alive: fighter.alive,
-          kind: fighter.kind,
-          color: seatPalette(fighter.seat).stroke,
-        })),
-        banner: winner
-          ? {
-              title: `${winner.label} WINS`,
-              subtitle: 'next round starting soon',
+      const state = ctx.state;
+      state.tick = ctx.tick;
+
+      handleSeatEvents(ctx, ctx.seatEvents);
+
+      for (const f of state.fighters) {
+        if (f.kind === 'bot' && !f.bot) f.bot = newBot(ctx);
+      }
+
+      const inputsBySeat = new Map<number, InputFrame>();
+      for (const si of ctx.seatInputs) inputsBySeat.set(si.seat, si.frame);
+
+      if (state.hitstop > 0) {
+        freezeBodies(ctx);
+        for (const f of state.fighters) {
+          if (f.kind === 'human' && f.active && f.alive) {
+            const input = inputsBySeat.get(f.seat) ?? neutralInput();
+            recordInput(f, input, ctx.tick);
+          }
+        }
+        state.hitstop -= 1;
+        state.cam.shake *= 0.94;
+        if (state.hitstop === 0) thawBodies(ctx);
+        return;
+      }
+
+      const def = arenaDef(state);
+      const standing = new Set<number>();
+      let startPressed = false;
+
+      for (const f of state.fighters) {
+        if (f.active && f.alive) {
+          const input =
+            f.kind === 'bot'
+              ? botInput(ctx, f)
+              : (inputsBySeat.get(f.seat) ?? neutralInput());
+          if (
+            f.kind === 'human' &&
+            ((input.buttons & ~f.prevButtons) & BTN_START) !== 0
+          ) {
+            startPressed = true;
+          }
+          const ground = driveFighter(ctx, f, input);
+          if (ground >= 0) standing.add(ground);
+        } else {
+          if (f.kind === 'human') {
+            const input = inputsBySeat.get(f.seat) ?? neutralInput();
+            if (((input.buttons & ~f.prevButtons) & BTN_START) !== 0) {
+              startPressed = true;
             }
+            f.prevButtons = input.buttons;
+          }
+          if (f.active && !f.alive) {
+            const body = ctx.world.getRigidBody(f.rig.torso);
+            if (body && body.isEnabled()) {
+              const p = body.translation();
+              f.x = p.x;
+              f.y = p.y;
+              f.angle = body.rotation();
+              if (p.y < def.killY - 8) {
+                body.setEnabled(false);
+                for (const ph of f.rig.parts) {
+                  const pb = ctx.world.getRigidBody(ph);
+                  if (pb && pb.isEnabled()) pb.setEnabled(false);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      updateAttacks(ctx);
+      updateProjectiles(ctx);
+      updateItems(ctx);
+
+      const fell = updateArena(ctx, state, standing);
+      for (const idx of fell) {
+        const rect = def.crumbles[idx];
+        if (!rect) continue;
+        const cx = (rect[0] + rect[2]) / 2;
+        const cy = (rect[1] + rect[3]) / 2;
+        dust(state, cx, cy, 0, 1.4);
+        shake(state, 0.2, 0, -1);
+      }
+
+      for (const f of state.fighters) {
+        if (!f.active || !f.alive) continue;
+        if (
+          touchesHazard(state, ctx.tick, f.x, f.y, BODY.footY, BODY.headY)
+        ) {
+          killFighter(ctx, f, killerCredit(f, ctx.tick), -f.vx * 0.3, 6, true);
+          continue;
+        }
+        if (f.y < def.killY || Math.abs(f.x) > def.killX) {
+          const sx = clamp(f.x, def.view[0] + 2.2, def.view[2] - 2.2);
+          const sy = clamp(f.y, def.view[1] + 1.6, def.view[3] - 1.6);
+          addEffect(state, {
+            kind: 'text',
+            x: sx,
+            y: sy,
+            life: 44,
+            color: f.color,
+            text: 'RING OUT!',
+            size: 0.9,
+          });
+          killFighter(
+            ctx,
+            f,
+            killerCredit(f, ctx.tick),
+            -Math.sign(f.x) * 4,
+            6,
+            false,
+          );
+        }
+      }
+
+      updateRounds(ctx, startPressed);
+      updateCamera(state, false);
+      pruneEffects(state);
+    },
+
+    render(rc): void {
+      renderStickfight(rc);
+    },
+
+    hud(state: StickState): HudSummary {
+      return {
+        arena: arenaDef(state).name,
+        phase: phaseLabel(state),
+        scores: state.fighters.map((f) => ({
+          seat: f.seat,
+          label: f.label,
+          score: f.score,
+          alive: f.alive && f.active,
+          kind: f.kind,
+          color: f.color,
+        })),
+        banner: state.banner
+          ? { title: state.banner.title, subtitle: state.banner.subtitle }
           : null,
       };
     },
