@@ -1,17 +1,21 @@
 # Colosseum
 
-A deterministic, physics-based stick-fight brawler. The laptop browser is the
-only place the game runs. Two phones are thin WebRTC controllers, and a small
-Go server does nothing except pair them.
+A deterministic, physics-based stick-fight brawler built on Rapier 2D. Laptop
+browsers run the 60 Hz simulation, smartphones act as thin WebRTC/WebSocket
+controllers (8-byte input frames), and a dumb Go router pairs rooms and relays
+signaling and binary frames with zero server physics.
 
-- **Host:** browser + Rapier 2D, fixed 60 Hz simulation, snapshots, rollback.
-- **Controllers:** phones with a touch stick and three buttons, 8 bytes per tick.
-- **Router:** Go, WebSocket signaling and opaque relay only. No physics, no
+- **Host:** Browser + Rapier 2D, fixed 60 Hz simulation, snapshots, rollback,
+  unbounded dynamic seats, single-laptop couch play or multi-laptop sync.
+- **Controllers:** Landscape-first phone gamepad (analog stick + Attack, Jump,
+  Parry/Block, Dash, Throw/Pickup, Start) over WebRTC DataChannel with automatic
+  WebSocket binary fallback and live RTT telemetry.
+- **Router:** Go WebSocket signaling and opaque relay only. No physics, no game
   state, no authority.
 
 ## Quick start
 
-Requirements: Node 22+, pnpm, Go 1.27+, and Bun (tests and scripts).
+Requirements: Node 22+, pnpm, Go 1.24+, and Bun (tests and scripts).
 
 ```sh
 pnpm install
@@ -19,58 +23,66 @@ pnpm dev
 ```
 
 `pnpm dev` runs the Go router on `:8080` and Vite on `:5173`; Vite proxies
-`/ws` to the router so the browser only talks to one origin.
+`/ws` and `/api` to the router so browsers only talk to one origin.
 
-1. Open `http://localhost:5173` on the laptop.
-2. Put the laptop and both phones on the same Wi-Fi.
-3. If the page URL is `localhost`, edit **controller base URL** in the lobby to
-   the laptop's LAN address, for example `http://192.168.1.20:5173`.
-4. Scan the QR code with each phone. First phone is P1, second is P2.
-5. Without a phone, P1 can be played with `A`/`D`, `W`, `J`, `K`.
+1. Open `http://localhost:5173` on the host laptop.
+2. In the Lobby view, scan the QR code with any number of phones, click
+   **+ add bot**, or click **+ keyboard** to add a local keyboard fighter.
+3. Use the **Wi-Fi LAN / Tailscale** toggle above the QR code to switch between
+   local Wi-Fi and Tailscale URLs.
+4. Click **START MATCH** (or press `Enter` / controller `Start`) when everyone
+   is ready.
 
 Production-style single-process run:
 
 ```sh
 pnpm build
-pnpm preview   # Go serves apps/play/dist and signalling on :8080
+pnpm preview   # Go serves apps/play/dist and signaling on :8080
 ```
 
-Open `http://<laptop-ip>:8080` and scan the QR code.
+You can also pass `-public-url https://<your-host>` (or `COLOSSEUM_PUBLIC_URL`)
+to `colosseum-server` when fronting it with HTTPS (such as `tailscale serve`).
 
 ## Controls
 
 | Action | Keyboard | Phone |
 | --- | --- | --- |
-| Move | `A` / `D` or arrows | left stick |
-| Jump | `W`, `↑`, space | Jump |
-| Attack | `J` | Attack |
-| Guard | `K` | Guard |
+| Move / Aim | `A` / `D` / `W` / `S` or arrows | Left stick |
+| Jump / Double Jump / Wall Climb | `W`, `↑`, `Space` | Jump |
+| Attack / Shoot | `J` | Attack |
+| Parry / Block | `K` | Guard |
+| Dash / Wall-Climb Dash | `L` | Dash |
+| Pick up / Throw weapon | `U` | Throw |
+| Pause / Resume | `P` or `Esc` | Host pause button |
+| Lobby / QR drawer | `Tab` | Host room pill |
 
-First to five kills wins. A dead fighter respawns after 2.5 s; the match resets
-six seconds after a winner is decided.
+First to 5 round wins takes the match. Fighters have 220 HP (displayed in
+circular health rings at the bottom of the screen) and rotate across 8 arenas:
+Dojo Steps, Great Bridge, Twin Towers, Forge Pit, Bounce Hall, Saw Mill, Grand
+Keep, and Sky Citadel.
 
 ## Architecture
 
 ```
- phone 1 ─┐                        ┌─ WebSocket JSON ─┐
-           ├─ WebRTC data channel ─┤                  ├─ Go router
- phone 2 ─┘   8-byte input frames   └─ WebSocket JSON ─┘  (rooms, SDP, ICE)
-                    │
-                    ▼
-             host browser ──► sandbox ──► stickfight game
-             (60 Hz loop)     (Rapier world,   (init/tick/render only)
-                               snapshots, hash)
+ phone 1..N ─┐                              ┌─ WebSocket JSON/Bin ─┐
+              ├─ WebRTC DataChannel (8 B) ──┤                      ├─ Go router
+              └─ WS binary fallback (0x01) ─┘                      │  (rooms, SDP,
+                                  │                                │   ICE, relay)
+                                  ▼                                │
+   laptop node 1..M ──► @colosseum/sandbox ──► @colosseum/stickfight
+   (60 Hz + rollback)   (Rapier world,         (init/tick/render/hud)
+                         snapshots, hash)
 ```
 
 | Path | Role |
 | --- | --- |
-| `packages/sandbox` | Platform: Rapier world, fixed-step loop, snapshot ring, rewind, hashing, seeded RNG, deterministic math, AST linter |
-| `games/stickfight` | Game module: jointed rig, movement, swings, combat, respawns, match rules, canvas rendering |
-| `apps/play` | Host page and phone controller, Vite multi-page build |
-| `server` | Go signaling router and optional static file server |
+| `packages/sandbox` | Platform: Rapier world, fixed-step loop, snapshot ring, `RollbackSession`, FNV-1a hashing, seeded RNG, deterministic math, AST linter |
+| `games/stickfight` | Game module: 2-bone IK paper-ink fighters, 9-part ragdoll KOs, double jump, wall climb, melee/parry/weapons, 8 arenas, deterministic AI bots, HUD summary |
+| `apps/play` | Host shell (Lobby view, Pause modal, circular HP rings, QR switcher, WebRTC/WS rollback host) and mobile controller page |
+| `server` | Go signaling router, `/api/info` LAN/Tailscale discovery, and static file server |
 | `scripts` | `dev.ts` spawns Vite + Go; `serve.ts` builds and serves |
 
-The sandbox exposes exactly three game hooks:
+The sandbox exposes four game hooks (`hud` is optional):
 
 ```ts
 interface GameModule<S> {
@@ -78,100 +90,63 @@ interface GameModule<S> {
   init(ctx: InitContext): S;
   tick(ctx: TickContext<S>): void;
   render(ctx: RenderContext<S>): void;
+  hud?(state: S): HudSummary;
 }
 ```
 
-Games never step the world, own the event loop, or cache `RigidBody` objects.
-Everything mutable lives in the state object returned by `init`.
-
 ## Determinism contract
 
-Every tick runs in this order, and the snapshot is taken last:
+Every tick runs in this order, with the snapshot taken last:
 
-1. `module.tick()` reads the previous step's collisions and applies forces.
-2. `world.step()` integrates.
-3. collision events are drained and stored for the next tick.
-4. world snapshot, game state, RNG state and events are recorded for rollback.
+1. `module.tick()` processes deterministic `seatEvents`, reads the previous
+   step's collisions, and applies inputs/forces.
+2. `world.step()` integrates physics.
+3. Collision events are drained and stored for the next tick.
+4. World snapshot, game state, RNG state, roster, and events are recorded for
+   rollback (paused automatically when only 1 laptop node is connected).
 
-Snapshotting after the step means no pending forces survive a rewind, so a
-replayed tick cannot apply an impulse twice.
+Rules enforced by `bun run lint:game` via an AST pass:
 
-Rules the game obeys, and `pnpm lint:game` enforces with an AST pass:
+- No `Math.random`, `Date`, timers, DOM access, `async`, or dynamic imports.
+- No `Math.sin`/`cos`/`tan`/`pow`/`log`/`exp`/`hypot`; use `@colosseum/sandbox`
+  deterministic helpers (`dsin`, `dcos`, `datan2`, `dsqrt`, etc.).
+- Only relative runtime imports plus `@colosseum/sandbox` and the Rapier
+  binding.
+- No module-level mutable state; game state holds numeric Rapier handles only.
 
-- no `Math.random`, `Date`, timers, DOM access, `async`, or dynamic imports;
-- no `Math.sin`/`cos`/`tan`/`pow`/`log`/`exp`/`hypot`; use the sandbox's
-  deterministic `dsin`, `dcos`, `datan2`, `dsqrt`, etc.;
-- only relative runtime imports plus `@colosseum/sandbox` and the Rapier
-  binding;
-- no module-level mutable state in the game.
+## Wire protocol
 
-Game state stores numeric Rapier handles, never body or collider objects, and is
-plain `structuredClone`-able data.
-
-`@dimforge/rapier2d-deterministic-compat` is used instead of the plain package
-because it inlines the wasm as base64. That keeps Bun tests and Vite builds
-working without wasm loading plugins, and it is the same deterministic physics
-engine.
-
-## Input wire format
-
-Each controller sends one 8-byte frame per tick over an unreliable, unordered
-data channel:
+### Controller input frame (8 bytes)
 
 | Offset | Type | Field |
 | --- | --- | --- |
 | 0 | `u16` LE | sequence |
-| 2 | `u16` LE | buttons (`JUMP=1`, `ATTACK=2`, `GUARD=4`, `START=8`) |
+| 2 | `u16` LE | buttons (`JUMP=1`, `ATTACK=2`, `GUARD=4`, `START=8`, `DASH=16`, `THROW=32`) |
 | 4 | `i8` | `moveX` (-127..127) |
-| 5 | `i8` | `moveY` |
-| 6 | `i8` | `aimX` |
-| 7 | `i8` | `aimY` |
+| 5 | `i8` | `moveY` (-127..127) |
+| 6 | `i8` | `aimX` (-127..127) |
+| 7 | `i8` | `aimY` (-127..127) |
 
-The host keeps the newest frame per seat by sequence number, so dropped or
-reordered frames are harmless. Movement is analog; aim axes are reserved.
+### Binary WebSocket tags (`server/main.go`)
 
-## Signaling protocol
+- `0x01`: Controller WS fallback `[0x01, seat(u16 LE), frame(8B)]` -> target laptop node.
+- `0x02`: Node-to-node tick input batch `[0x02, tick(u32 LE), count(u8), ...{ seat(u16 LE), frame(8B) }]`.
+- `0x03`: 5-byte RTT ping `[0x03, timestamp(u32 LE)]` echoed by Go (WS) or host DataChannel (RTC).
 
-`GET /ws?role=host` creates a room. `GET /ws?role=controller&room=CODE` joins
-it. Messages are JSON, forwarded by the router with `from` and `seat` added.
+### Signaling endpoints
 
-| Direction | Message |
-| --- | --- |
-| server → host | `{ type: "room", code, peerId, seats }` |
-| server → controller | `{ type: "joined", peerId, seat, room }` |
-| server → host | `{ type: "peer-joined", peer, seat }` |
-| host → controller | `{ type: "offer", to, sdp }` |
-| controller → host | `{ type: "answer", sdp }` |
-| both ways | `{ type: "ice", candidate }` |
-| server → host | `{ type: "peer-left", peer, seat }` |
-| server → controller | `{ type: "room-closed" }` |
-| server → client | `{ type: "error", message }` |
+- `GET /ws?role=host` or `role=node&room=CODE&join=1`: create or join a room as a simulation node.
+- `GET /ws?role=controller&room=CODE&node=NODEID`: join as a phone controller.
+- `GET /api/info`: returns listen port, public URL, Tailscale IPs, and non-bridge LAN IPs.
+- `GET /healthz`: returns `ok`.
 
-Binary WebSocket frames are passed through unmodified. Today controllers send
-input over WebRTC, but the same channel is reserved for host-to-host sync.
-
-## Tests
+## Verification
 
 ```sh
-pnpm check        # typecheck, sandbox + game tests, determinism lint
-pnpm test:go      # Go router tests
+bun run check        # tsc --noEmit, sandbox + stickfight tests, determinism lint
+go test -C server -race ./...
+pnpm build           # production bundle in apps/play/dist
 ```
 
-The suites cover seeded RNG, hashing, input codec, linter rules, snapshot
-pruning, replay equivalence, joint stability, movement, jumping, sword hits,
-guard mitigation, kills, respawns, and rollback across combat and deaths.
-
-For a live probe, add `?debug` to the host URL. It exposes a read-only
-`window.__colosseum()` returning the tick, hash, game state and torso positions.
-It exists for end-to-end checks and is absent without the query flag.
-
-## Limits
-
-- ICE uses host candidates only: phones and laptop must share a network. Add
-  STUN/TURN to `RTCPeerConnection` before playing across NAT.
-- The host is authoritative. Predicted clients would replay the platform's
-  input log; the rollback engine and tests are already in place for that.
-- One arena, two seats, one game. New games implement `GameModule<S>`; racing or
-  dungeon modes need no changes to the sandbox or router.
-- 8-byte frames and buttons are intentionally minimal; adding sticks, abilities
-  or racing inputs means widening the frame and the `BTN_*` flags.
+Add `?debug` to the host URL to expose a read-only `window.__colosseum()`
+diagnostic probe (tick, hash, room, roster, rollbacks, state, torso positions).
