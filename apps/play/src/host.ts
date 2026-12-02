@@ -799,9 +799,18 @@ function renderHud(): void {
 
       if (summary.banner) {
         bannerEl.classList.remove('hidden');
-        bannerEl.innerHTML = `<div class="banner-card"><strong>${summary.banner.title}</strong>${
-          summary.banner.subtitle ? `<span>${summary.banner.subtitle}</span>` : ''
-        }</div>`;
+        bannerEl.innerHTML = '';
+        const card = document.createElement('div');
+        card.className = 'banner-card';
+        const title = document.createElement('strong');
+        title.textContent = summary.banner.title;
+        card.append(title);
+        if (summary.banner.subtitle) {
+          const subtitle = document.createElement('span');
+          subtitle.textContent = summary.banner.subtitle;
+          card.append(subtitle);
+        }
+        bannerEl.append(card);
       } else {
         bannerEl.classList.add('hidden');
       }
@@ -896,13 +905,14 @@ async function discoverUrls(): Promise<void> {
   for (const url of detected?.urls ?? []) candidates.add(url);
   if (!isLoopbackUrl(location.origin)) candidates.add(location.origin);
 
+  const port = detected?.port || location.port || '8080';
   const lanUrl = detected?.lanIps?.[0]
-    ? `http://${detected.lanIps[0]}:${location.port || '8080'}`
+    ? `http://${detected.lanIps[0]}:${port}`
     : '';
   const tailscaleUrl =
     detected?.publicUrl ||
     (detected?.tailscaleIps?.[0]
-      ? `http://${detected.tailscaleIps[0]}:${location.port || '8080'}`
+      ? `http://${detected.tailscaleIps[0]}:${port}`
       : '');
 
   const modeChoices: Array<{ label: string; url: string }> = [];

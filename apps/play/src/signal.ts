@@ -56,6 +56,7 @@ export interface WireSnapshot {
 }
 
 export interface ServerInfo {
+  port?: string;
   publicUrl: string;
   tailscaleIps: string[];
   lanIps: string[];

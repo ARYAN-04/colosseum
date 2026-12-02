@@ -211,6 +211,7 @@ func (s *server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
+		"port":         port,
 		"publicUrl":    tailscaleURL,
 		"tailscaleIps": tsIPs,
 		"lanIps":       lanIPs,
@@ -226,27 +227,47 @@ func listenPort(addr string) string {
 	return port
 }
 
+func isVirtualBridge(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"docker", "br-", "veth", "virbr", "cni", "flannel", "podman"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func detectAddresses() (tailscale []string, lan []string) {
-	addrs, err := net.InterfaceAddrs()
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, nil
 	}
-	for _, raw := range addrs {
-		ipNet, ok := raw.(*net.IPNet)
-		if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() {
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		v4 := ipNet.IP.To4()
-		if v4 == nil {
+		addrs, addrErr := iface.Addrs()
+		if addrErr != nil {
 			continue
 		}
-		// Tailscale CGNAT range: 100.64.0.0/10
-		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
-			tailscale = append(tailscale, v4.String())
-			continue
-		}
-		if v4.IsPrivate() {
-			lan = append(lan, v4.String())
+		virtual := isVirtualBridge(iface.Name)
+		for _, raw := range addrs {
+			ipNet, ok := raw.(*net.IPNet)
+			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil {
+				continue
+			}
+			// Tailscale CGNAT range: 100.64.0.0/10
+			if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+				tailscale = append(tailscale, v4.String())
+				continue
+			}
+			if v4.IsPrivate() && !virtual {
+				lan = append(lan, v4.String())
+			}
 		}
 	}
 	sort.Strings(tailscale)
