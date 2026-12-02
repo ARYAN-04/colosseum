@@ -103,7 +103,11 @@ function enterPractice(ctx: Ctx): void {
   const state = ctx.state;
   state.phase = 'practice';
   state.round = 0;
-  state.banner = null;
+  state.banner = {
+    title: 'PRACTICE',
+    subtitle: 'ADD A BOT OR A FRIEND TO START',
+    until: ctx.tick + 150,
+  };
   for (const f of state.fighters) {
     f.active = true;
     if (!f.alive) {
@@ -179,7 +183,10 @@ export function checkRoundEnd(ctx: Ctx): void {
   const state = ctx.state;
   if (state.phase !== 'fight') return;
   const participants = activeFighters(state);
-  if (participants.length < 2) return;
+  if (participants.length < 2) {
+    if (state.fighters.length >= 2) startRound(ctx, false);
+    return;
+  }
   const alive = participants.filter((f) => f.alive);
   if (alive.length > 1) return;
   const winner = alive[0];
@@ -230,9 +237,6 @@ export function updateRounds(ctx: Ctx, startPressed: boolean): void {
           spawnFighter(ctx, f, x, y, tick);
           addEffect(state, { kind: 'ring', x, y: y + 0.8, life: 20, color: f.color, size: 1.8 });
         }
-      }
-      if (!state.banner) {
-        state.banner = { title: 'PRACTICE', subtitle: 'ADD A BOT OR A FRIEND TO START', until: tick + 150 };
       }
       break;
     case 'fight':

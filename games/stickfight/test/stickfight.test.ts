@@ -349,12 +349,24 @@ describe('stickfight rounds, hazards, and bots', () => {
     sim.step(new Map(), [{ type: 'join', seat: 2, kind: 'human', label: 'P1' }]);
     expect(sim.state.phase).toBe('practice');
     expect(sim.module.hud?.(sim.state).phase).toBe('PRACTICE');
+    expect(sim.state.banner?.title).toBe('PRACTICE');
+
+    for (let i = 0; i < 160; i++) sim.step(new Map());
+    expect(sim.state.banner).toBeNull();
 
     sim.step(new Map(), [{ type: 'join', seat: 5, kind: 'bot', label: 'BOT' }]);
     expect(sim.state.phase).toBe('fight');
     expect(sim.state.round).toBe(1);
 
+    // Mid-round joiner parks until next round; if an active fighter leaves,
+    // the parked fighter must not stall the round.
+    sim.step(new Map(), [{ type: 'join', seat: 9, kind: 'bot', label: 'BOT-2' }]);
+    expect(bySeat(sim, 9).active).toBe(false);
     sim.step(new Map(), [{ type: 'leave', seat: 5, kind: 'bot', label: 'BOT' }]);
+    expect(sim.state.phase).toBe('fight');
+    expect(bySeat(sim, 9).active).toBe(true);
+
+    sim.step(new Map(), [{ type: 'leave', seat: 9, kind: 'bot', label: 'BOT-2' }]);
     expect(sim.state.phase).toBe('practice');
     expect(sim.state.fighters.length).toBe(1);
 
