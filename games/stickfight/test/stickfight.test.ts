@@ -15,6 +15,7 @@ import {
   type SeatInfo,
 } from '@colosseum/sandbox';
 import { ARENAS, createStickfight, type StickfightOptions, type StickState } from '../src';
+import { RULES } from '../src/constants';
 
 let rapier: RapierApi;
 
@@ -204,19 +205,98 @@ describe('stickfight movement & combat mechanics', () => {
     sim.destroy();
   });
 
+  test('double jump via jump button reaches higher than a single jump', async () => {
+    const single = await makeSim({
+      module: { arena: 0, rotate: false, drops: false },
+      seats: 2,
+    });
+    const double = await makeSim({
+      module: { arena: 0, rotate: false, drops: false },
+      seats: 2,
+    });
+    for (let i = 0; i < 30; i++) {
+      single.step([neutralInput(i), neutralInput(i)]);
+      double.step([neutralInput(i), neutralInput(i)]);
+    }
+    let singlePeak = 0;
+    let doublePeak = 0;
+    for (let i = 30; i < 110; i++) {
+      const holdFirst = i >= 30 && i < 46;
+      const holdSecond = i >= 52 && i < 68;
+      single.step([
+        frame(i, { buttons: holdFirst ? BTN_JUMP : 0 }),
+        neutralInput(i),
+      ]);
+      double.step([
+        frame(i, { buttons: holdFirst || holdSecond ? BTN_JUMP : 0 }),
+        neutralInput(i),
+      ]);
+      singlePeak = Math.max(singlePeak, bySeat(single, 0).y);
+      doublePeak = Math.max(doublePeak, bySeat(double, 0).y);
+    }
+    expect(doublePeak).toBeGreaterThan(singlePeak + 2);
+    single.destroy();
+    double.destroy();
+  });
+
+  test('wall climb works with both jump and dash on the side of a wall', async () => {
+    // TWIN TOWERS has tall vertical climbable tower walls (y = -1.5..3.8 at x = -5.8)
+    // and DOJO STEPS has a deep climbable outer wall at x = -10.5 (y = -8..0).
+    const sim = await makeSim({
+      module: { arena: 0, rotate: false, drops: false },
+      seats: 2,
+    });
+    // Step once so Rapier's query pipeline indexes the arena colliders.
+    sim.step([neutralInput(0), neutralInput(0)]);
+    const f0 = bySeat(sim, 0);
+    // Position f0 right against the outer left wall of the main dojo island (x = -10.5, below deck).
+    const body = torso(sim, 0);
+    body.setTranslation({ x: -10.82, y: -5.0 }, true);
+    body.setLinvel({ x: 0, y: -2 }, true);
+    sim.step([frame(1, { moveX: 1 }), neutralInput(1)]);
+    expect(f0.wallDir).toBe(1);
+
+    // Climb up the wall using Jump while holding toward the wall.
+    let jumpPeak = f0.y;
+    for (let i = 2; i < 28; i++) {
+      const jump = i >= 2 && i < 22 ? BTN_JUMP : 0;
+      sim.step([frame(i, { moveX: 1, buttons: jump }), neutralInput(i)]);
+      jumpPeak = Math.max(jumpPeak, f0.y);
+    }
+    expect(jumpPeak).toBeGreaterThan(-2.5);
+
+    // Reset against the lower wall and climb straight up using Dash while hugging the wall.
+    body.setTranslation({ x: -10.82, y: -5.0 }, true);
+    body.setLinvel({ x: 0, y: -2 }, true);
+    f0.dashCooldownUntil = -1;
+    f0.airDashUsed = true;
+    sim.step([frame(30, { moveX: 1 }), neutralInput(30)]);
+    expect(f0.wallDir).toBe(1);
+
+    let dashPeak = f0.y;
+    for (let i = 31; i < 46; i++) {
+      const dash = i === 31 ? BTN_DASH : 0;
+      sim.step([frame(i, { moveX: 1, buttons: dash }), neutralInput(i)]);
+      dashPeak = Math.max(dashPeak, f0.y);
+    }
+    expect(dashPeak).toBeGreaterThan(-2.5);
+    sim.destroy();
+  });
+
   test('melee attacks damage opponent and guard/parry mitigates or stuns', async () => {
     const setupClose = async () => {
       const sim = await makeSim({
         module: { arena: 0, rotate: false, drops: false },
         seats: 2,
       });
-      // Walk both fighters toward center until within jab range
+      // Walk both fighters toward center until within jab range and past spawn invuln
       for (let i = 0; i < 80; i++) {
         const f0 = bySeat(sim, 0);
         const f1 = bySeat(sim, 1);
         const dist = f1.x - f0.x;
-        if (dist <= 0.95) break;
-        sim.step([frame(i, { moveX: 1 }), frame(i, { moveX: -1 })]);
+        if (dist <= 0.95 && sim.tick >= 52) break;
+        const move = dist > 0.95 ? 1 : 0;
+        sim.step([frame(i, { moveX: move }), frame(i, { moveX: -move })]);
       }
       return sim;
     };
@@ -254,9 +334,9 @@ describe('stickfight movement & combat mechanics', () => {
       ]);
     }
 
-    expect(bySeat(openSim, 1).health).toBeLessThan(100);
+    expect(bySeat(openSim, 1).health).toBeLessThan(RULES.maxHealth);
     expect(bySeat(guardSim, 1).health).toBeGreaterThan(bySeat(openSim, 1).health);
-    expect(bySeat(parrySim, 1).health).toBe(100);
+    expect(bySeat(parrySim, 1).health).toBe(RULES.maxHealth);
     expect(bySeat(parrySim, 0).stunUntil).toBeGreaterThan(startTick + 22);
 
     openSim.destroy();
@@ -390,7 +470,7 @@ describe('stickfight rounds, hazards, and bots', () => {
       sim.step(new Map());
       if (
         sim.state.fighters.some(
-          (f) => f.health < 100 || !f.alive || f.score > 0,
+          (f) => f.health < RULES.maxHealth || !f.alive || f.score > 0,
         )
       ) {
         sawAction = true;

@@ -59,8 +59,13 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
   f.grounded = senses.grounded && vy <= surfVy + 0.6;
   f.groundCollider = f.grounded ? senses.groundCollider : -1;
   f.wallDir = f.grounded ? 0 : senses.wallDir;
+  if (f.wallDir !== 0) {
+    f.wallTick = tick;
+    f.lastWallDir = f.wallDir;
+  }
   if (f.grounded) {
     f.groundTick = tick;
+    f.airJumpsLeft = 1;
     f.airDashUsed = false;
     if (!wasGrounded) {
       f.landTick = tick;
@@ -70,6 +75,12 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
 
   const act = canAct(f, tick);
   const held = f.heldButtons;
+  const nearWall =
+    f.wallDir !== 0
+      ? f.wallDir
+      : tick - f.wallTick <= MOVE.wallCoyoteTicks
+        ? f.lastWallDir
+        : 0;
   updateGuard(ctx, f, (held & BTN_GUARD) !== 0, (pressed & BTN_GUARD) !== 0);
   updateThrowAndPickup(ctx, f, (pressed & BTN_THROW) !== 0);
   tryAttack(ctx, f);
@@ -78,18 +89,25 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
     act &&
     tick - f.pressDash <= 4 &&
     tick >= f.dashCooldownUntil &&
-    (f.grounded || !f.airDashUsed)
+    (f.grounded || !f.airDashUsed || nearWall !== 0)
   ) {
     let dx = f.moveX;
     let dy = -f.moveY;
-    if (f.grounded && dy < 0) dy = 0;
-    const len = Math.sqrt(dx * dx + dy * dy);
-    if (len < 0.3) {
-      dx = f.facing;
-      dy = 0;
+    if (!f.grounded && nearWall !== 0 && f.moveX * nearWall >= -0.15 && dy >= -0.25) {
+      // Dashing while hugging a wall climbs straight up the wall for recovery.
+      dx = -nearWall * 0.2;
+      dy = 0.98;
+      f.airJumpsLeft = 1;
     } else {
-      dx /= len;
-      dy /= len;
+      if (f.grounded && dy < 0) dy = 0;
+      const len = Math.sqrt(dx * dx + dy * dy);
+      if (len < 0.3) {
+        dx = f.facing;
+        dy = 0;
+      } else {
+        dx /= len;
+        dy /= len;
+      }
     }
     f.pressDash = -999;
     f.dashStart = tick;
@@ -141,24 +159,63 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
 
     const buffered = tick - f.pressJump <= MOVE.bufferTicks;
     const coyote = f.grounded || tick - f.groundTick <= MOVE.coyoteTicks;
-    if (act && buffered && coyote && tick - f.jumpTick > 8) {
-      vy = MOVE.jumpVelocity + Math.max(0, surfVy);
-      f.jumpTick = tick;
-      f.pressJump = -999;
-      f.jumpCut = false;
-      f.grounded = false;
-      f.groundTick = -999;
-      dust(state, f.x, f.y - BODY.footY, 0, 0.8);
-    } else if (act && buffered && !f.grounded && f.wallDir !== 0) {
-      vx = -f.wallDir * MOVE.wallJumpX;
-      vy = MOVE.wallJumpY;
-      f.facing = f.wallDir > 0 ? -1 : 1;
-      f.controlLockUntil = tick + MOVE.wallLockTicks;
-      f.jumpTick = tick;
-      f.pressJump = -999;
-      f.jumpCut = false;
-      f.airDashUsed = false;
-      dust(state, f.x + f.wallDir * BODY.radius, f.y, -f.wallDir, 0.8);
+    if (act && buffered && tick - f.jumpTick > 7) {
+      if (coyote) {
+        vy = MOVE.jumpVelocity + Math.max(0, surfVy);
+        f.jumpTick = tick;
+        f.pressJump = -999;
+        f.jumpCut = false;
+        f.grounded = false;
+        f.groundTick = -999;
+        dust(state, f.x, f.y - BODY.footY, 0, 0.8);
+      } else if (nearWall !== 0) {
+        const kickingAway = f.moveX * nearWall < -0.2;
+        if (kickingAway) {
+          vx = -nearWall * MOVE.wallJumpX;
+          vy = MOVE.wallJumpY;
+          f.facing = nearWall > 0 ? -1 : 1;
+          f.controlLockUntil = tick + MOVE.wallLockTicks;
+        } else {
+          // Climb straight up the wall so players can recover onto ledges.
+          vx = -nearWall * MOVE.wallClimbX;
+          vy = MOVE.wallClimbY;
+          f.controlLockUntil = tick + MOVE.wallClimbLockTicks;
+        }
+        f.jumpTick = tick;
+        f.pressJump = -999;
+        f.wallTick = -999;
+        f.jumpCut = false;
+        f.airJumpsLeft = 1;
+        f.airDashUsed = false;
+        dust(state, f.x + nearWall * BODY.radius, f.y, -nearWall, 0.9);
+        addEffect(state, {
+          kind: 'ring',
+          x: f.x + nearWall * BODY.radius,
+          y: f.y,
+          life: 12,
+          color: f.color,
+          size: 0.7,
+        });
+      } else if (f.airJumpsLeft > 0) {
+        vy = MOVE.doubleJumpVelocity;
+        if (Math.abs(f.moveX) > 0.15) {
+          vx = vx * 0.35 + f.moveX * MOVE.runSpeed * 0.85;
+          f.facing = f.moveX > 0 ? 1 : -1;
+        }
+        f.airJumpsLeft -= 1;
+        f.jumpTick = tick;
+        f.pressJump = -999;
+        f.jumpCut = false;
+        dust(state, f.x, f.y - BODY.footY, 0, 0.9);
+        addEffect(state, {
+          kind: 'ring',
+          x: f.x,
+          y: f.y - BODY.footY,
+          life: 12,
+          color: f.color,
+          size: 0.9,
+        });
+      }
     }
 
     if (!f.jumpCut && (held & BTN_JUMP) === 0 && vy > 0) {
@@ -167,7 +224,7 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
     }
     if (vy <= 0) f.jumpCut = true;
 
-    if (act && !f.grounded && f.wallDir !== 0 && f.moveX * f.wallDir > 0.3 && vy < -MOVE.wallSlide) {
+    if (act && !f.grounded && f.wallDir !== 0 && f.moveX * f.wallDir > -0.1 && vy < -MOVE.wallSlide) {
       vy = -MOVE.wallSlide;
       if (tick % 6 === 0) dust(state, f.x + f.wallDir * BODY.radius, f.y + 0.4, 0, 0.4);
     }

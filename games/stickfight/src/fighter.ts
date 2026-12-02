@@ -9,6 +9,7 @@ import {
   BODY,
   FIGHTER_GROUPS,
   LIMB_GROUPS,
+  RULES,
   seatColor,
   STAND_QUERY,
   TERRAIN_QUERY,
@@ -67,7 +68,7 @@ export function createFighter(
     color: seatColor(seat),
     active: true,
     alive: true,
-    health: 100,
+    health: RULES.maxHealth,
     score: 0,
     kills: 0,
     deaths: 0,
@@ -89,9 +90,12 @@ export function createFighter(
     groundTick: -999,
     groundCollider: -1,
     wallDir: 0,
+    wallTick: -999,
+    lastWallDir: 0,
     landTick: -999,
     jumpTick: -999,
     jumpCut: true,
+    airJumpsLeft: 1,
     airDashUsed: false,
     controlLockUntil: -1,
     prevButtons: 0,
@@ -160,7 +164,7 @@ export function spawnFighter(
     body.setGravityScale(BODY.gravityScale, true);
   }
   f.alive = true;
-  f.health = 100;
+  f.health = RULES.maxHealth;
   f.x = x;
   f.y = y;
   f.vx = 0;
@@ -172,8 +176,11 @@ export function spawnFighter(
   f.groundTick = -999;
   f.groundCollider = -1;
   f.wallDir = 0;
+  f.wallTick = -999;
+  f.lastWallDir = 0;
   f.jumpTick = -999;
   f.jumpCut = true;
+  f.airJumpsLeft = 1;
   f.airDashUsed = false;
   f.controlLockUntil = -1;
   f.dashUntil = -1;
@@ -363,21 +370,24 @@ export function sense(phys: Phys, f: FighterState, body: RigidBody): Senses {
     }
   }
   for (const dir of [-1, 1]) {
-    let touching = 0;
-    for (const oy of [-0.3, 0.25]) {
+    let touching = false;
+    for (const oy of [-0.45, 0, 0.35]) {
       const ray = new phys.rapier.Ray({ x: pos.x, y: pos.y + oy }, { x: dir, y: 0 });
-      const hit = phys.world.castRay(
+      const hit = phys.world.castRayAndGetNormal(
         ray,
-        BODY.radius + 0.1,
+        BODY.radius + 0.18,
         true,
         undefined,
         TERRAIN_QUERY,
         undefined,
         body,
       );
-      if (hit) touching += 1;
+      if (hit && Math.abs(hit.normal.x) > 0.65) {
+        touching = true;
+        break;
+      }
     }
-    if (touching === 2) out.wallDir = dir;
+    if (touching) out.wallDir = dir;
   }
   return out;
 }

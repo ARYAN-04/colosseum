@@ -23,7 +23,7 @@ import {
   updateProjectiles,
 } from './combat';
 import { updateCamera } from './camera';
-import { BODY, RULES } from './constants';
+import { BODY, RULES, WEAPONS } from './constants';
 import { createFighter, spawnFighter } from './fighter';
 import { addEffect, dust, pruneEffects, shake } from './fx';
 import { driveFighter, recordInput } from './movement';
@@ -351,6 +351,9 @@ export function createStickfight(
           alive: f.alive && f.active,
           kind: f.kind,
           color: f.color,
+          health: f.alive && f.active ? Math.max(0, Math.round(f.health)) : 0,
+          maxHealth: RULES.maxHealth,
+          weapon: f.alive && f.active && f.weapon !== '' ? WEAPONS[f.weapon].name : '',
         })),
         banner: state.banner
           ? { title: state.banner.title, subtitle: state.banner.subtitle }

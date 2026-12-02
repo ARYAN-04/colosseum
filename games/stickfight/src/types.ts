@@ -76,9 +76,12 @@ export interface FighterState {
   groundTick: number;
   groundCollider: number;
   wallDir: number;
+  wallTick: number;
+  lastWallDir: number;
   landTick: number;
   jumpTick: number;
   jumpCut: boolean;
+  airJumpsLeft: number;
   airDashUsed: boolean;
   controlLockUntil: number;
 
