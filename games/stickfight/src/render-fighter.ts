@@ -286,36 +286,63 @@ export function drawWeaponShape(
   g.restore();
 }
 
-function drawScarf(
+function drawHeadbandTails(
   g: CanvasRenderingContext2D,
   f: FighterState,
-  alpha: number,
+  tick: number,
+  r: number,
 ): void {
-  if (f.scarf.length < 4) return;
-  const ax = f.x - f.faceBlend * 0.12;
-  const ay = f.y + BODY.headY + 0.04;
+  const back = f.faceBlend >= 0 ? -1 : 1;
+  const kx = back * r * 0.94;
+  const ky = -r * 0.27;
+  const swayX = clamp(-f.vx * 0.012, -0.09, 0.09);
+  const swayY = clamp(f.vy * 0.01, -0.06, 0.06);
+  const w1 = dsin(tick * 0.28 + f.seat) * 0.025;
+  const w2 = dcos(tick * 0.24 + f.seat * 1.7) * 0.03;
+
+  const strands: ReadonlyArray<readonly [number, number, number, number, number, number]> = [
+    [
+      kx,
+      ky,
+      kx + back * 0.12 + swayX * 0.4,
+      ky - 0.04 + swayY * 0.5 + w1,
+      kx + back * 0.24 + swayX,
+      ky - 0.05 + swayY + w1 * 1.4,
+    ],
+    [
+      kx,
+      ky + 0.01,
+      kx + back * 0.15 + swayX * 0.5,
+      ky + 0.05 + swayY * 0.5 + w2,
+      kx + back * 0.3 + swayX * 1.1,
+      ky + 0.11 + swayY + w2 * 1.4,
+    ],
+  ];
+
   g.save();
-  g.globalAlpha = alpha;
   g.lineCap = 'round';
   g.lineJoin = 'round';
 
-  g.strokeStyle = INK;
-  g.lineWidth = 0.15;
-  g.beginPath();
-  g.moveTo(ax, -ay);
-  for (let i = 0; i < f.scarf.length; i += 2) {
-    g.lineTo(f.scarf[i]!, -f.scarf[i + 1]!);
-  }
-  g.stroke();
+  for (const [x0, y0, cx, cy, x1, y1] of strands) {
+    g.strokeStyle = INK;
+    g.lineWidth = 0.044;
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.quadraticCurveTo(cx, cy, x1, y1);
+    g.stroke();
 
-  g.strokeStyle = f.color;
-  g.lineWidth = 0.095;
-  g.beginPath();
-  g.moveTo(ax, -ay);
-  for (let i = 0; i < f.scarf.length; i += 2) {
-    g.lineTo(f.scarf[i]!, -f.scarf[i + 1]!);
+    g.strokeStyle = PAPER;
+    g.lineWidth = 0.013;
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.quadraticCurveTo(cx, cy, x1, y1);
+    g.stroke();
   }
-  g.stroke();
+
+  g.fillStyle = INK;
+  g.beginPath();
+  g.arc(kx, ky, 0.032, 0, PI * 2);
+  g.fill();
   g.restore();
 }
 
@@ -334,6 +361,8 @@ function drawHead(
   g.rotate(-angle);
 
   const r = BODY.headR;
+  drawHeadbandTails(g, f, tick, r);
+
   g.fillStyle = hurtFlash ? '#ffffff' : f.color;
   g.strokeStyle = INK;
   g.lineWidth = 0.065;
@@ -497,8 +526,6 @@ export function drawFighter(
   const hurtFlash = tick - f.hurtTick <= 4;
   const bodyColor = hurtFlash ? '#ffffff' : f.color;
   const alpha = invulnBlink ? 0.52 : 1;
-
-  drawScarf(g, f, alpha);
 
   g.save();
   g.globalAlpha = alpha;
