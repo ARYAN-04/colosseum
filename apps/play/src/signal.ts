@@ -44,6 +44,9 @@ export interface SignalMessage {
   event?: SeatEvent;
   snapshot?: WireSnapshot;
   hash?: number;
+  action?: 'start' | 'pause' | 'resume' | 'restart' | 'lobby';
+  lobby?: boolean;
+  paused?: boolean;
 }
 
 export interface WireSnapshot {

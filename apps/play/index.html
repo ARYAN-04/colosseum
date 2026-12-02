@@ -14,85 +14,132 @@
         <header class="topbar">
           <div class="scores" id="scores"></div>
           <div class="phase-pill hidden" id="phase-pill"></div>
-          <button class="room-pill" id="toggle-drawer" type="button" title="Toggle lobby drawer (Tab)">
-            <span class="room-pill-label">ROOM</span>
-            <strong id="room-code">----</strong>
-            <span class="room-pill-count" id="player-count">0 IN</span>
-            <span class="room-pill-action" id="drawer-toggle-label">QR</span>
-          </button>
+          <div class="topbar-actions">
+            <button
+              class="pause-pill hidden"
+              id="pause-btn"
+              type="button"
+              title="Pause match (P or Esc)"
+            >
+              <span class="pause-bars" aria-hidden="true">II</span>
+              <span>PAUSE</span>
+            </button>
+            <button
+              class="room-pill"
+              id="toggle-drawer"
+              type="button"
+              title="Toggle lobby & QR (Tab)"
+            >
+              <span class="room-pill-label">ROOM</span>
+              <strong id="room-code">----</strong>
+              <span class="room-pill-count" id="player-count">0 IN</span>
+              <span class="room-pill-action" id="drawer-toggle-label">QR</span>
+            </button>
+          </div>
         </header>
 
         <div class="banner hidden" id="banner"></div>
 
-        <footer class="hud-footer">
-          <span id="status">booting…</span>
-          <span id="metrics"></span>
-        </footer>
+        <div class="hud-bottom">
+          <div class="health-dock hidden" id="health-dock" aria-label="Fighter health"></div>
+          <footer class="hud-footer">
+            <span id="status">booting…</span>
+            <span id="metrics"></span>
+          </footer>
+        </div>
       </div>
     </main>
 
-    <aside class="drawer open" id="drawer">
+    <div class="modal-backdrop hidden" id="pause-overlay" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="pause-card">
+        <h2 id="pause-title">PAUSED</h2>
+        <p class="pause-subtitle" id="pause-subtitle">MATCH ON HOLD</p>
+        <div class="pause-actions">
+          <button class="btn primary btn-lg" id="resume-btn" type="button">resume match</button>
+          <button class="btn secondary" id="restart-match-btn" type="button">restart match</button>
+          <button class="btn secondary" id="pause-qr-btn" type="button">qr &amp; players</button>
+          <button class="btn secondary" id="back-to-lobby-btn" type="button">back to lobby</button>
+        </div>
+        <p class="pause-hint">Press <strong>P</strong> or <strong>Esc</strong> to resume</p>
+      </div>
+    </div>
+
+    <div class="lobby-backdrop open" id="lobby-backdrop"></div>
+
+    <aside class="drawer open mode-lobby" id="drawer">
       <div class="drawer-head">
         <div>
           <h1>COLOSSEUM</h1>
-          <p>couch &amp; multi-laptop · deterministic physics</p>
+          <p id="lobby-subtitle">gather fighters, then start when everyone is ready</p>
         </div>
-        <button class="icon-btn" id="close-drawer" type="button" aria-label="Hide lobby">×</button>
+        <button class="icon-btn hidden" id="close-drawer" type="button" aria-label="Hide panel">×</button>
       </div>
 
-      <div class="qr-card">
-        <div class="qr-mode hidden" id="qr-mode"></div>
-        <div class="qr empty" id="qr"></div>
-        <div class="room-code-big">
-          <span>SCAN OR ENTER CODE</span>
-          <strong id="room-code-2">----</strong>
-          <small class="qr-url-preview" id="qr-url-preview"></small>
+      <div class="lobby-grid">
+        <div class="lobby-col-qr">
+          <div class="qr-card">
+            <div class="qr-mode hidden" id="qr-mode"></div>
+            <div class="qr empty" id="qr"></div>
+            <div class="room-code-big">
+              <span>SCAN OR ENTER CODE</span>
+              <strong id="room-code-2">----</strong>
+              <small class="qr-url-preview" id="qr-url-preview"></small>
+            </div>
+            <button class="btn secondary" id="copy-link" type="button">copy controller link</button>
+          </div>
         </div>
-        <button class="btn secondary" id="copy-link" type="button">copy controller link</button>
+
+        <div class="lobby-col-roster">
+          <div class="quick-actions">
+            <button class="btn primary" id="add-bot" type="button">+ add bot</button>
+            <button class="btn secondary" id="toggle-keyboard" type="button">+ keyboard</button>
+          </div>
+
+          <section class="roster-section">
+            <div class="section-head">
+              <span>FIGHTERS</span>
+              <span class="node-badge" id="node-badge">1 laptop</span>
+            </div>
+            <div class="seats" id="seats"></div>
+          </section>
+
+          <details class="net-details" id="net-details">
+            <summary>network &amp; multi-laptop</summary>
+            <div class="net-body">
+              <label class="field">
+                controller base URL
+                <input id="base-url" spellcheck="false" autocapitalize="off" />
+              </label>
+              <div class="url-chips" id="url-chips"></div>
+
+              <form class="join-room-form" id="join-room-form">
+                <label class="field">
+                  join another laptop's room
+                  <div class="join-row">
+                    <input
+                      id="join-room-input"
+                      maxlength="4"
+                      placeholder="CODE"
+                      spellcheck="false"
+                      autocapitalize="characters"
+                    />
+                    <button class="btn primary" type="submit">join</button>
+                  </div>
+                </label>
+              </form>
+            </div>
+          </details>
+        </div>
       </div>
 
-      <div class="quick-actions">
-        <button class="btn primary" id="add-bot" type="button">+ add bot</button>
-        <button class="btn secondary" id="toggle-keyboard" type="button">+ keyboard</button>
+      <div class="lobby-footer" id="lobby-footer">
+        <button class="btn start-btn" id="start-match-btn" type="button" disabled>
+          join with a phone or add a bot
+        </button>
       </div>
-
-      <section class="roster-section">
-        <div class="section-head">
-          <span>FIGHTERS</span>
-          <span class="node-badge" id="node-badge">1 laptop</span>
-        </div>
-        <div class="seats" id="seats"></div>
-      </section>
-
-      <details class="net-details" id="net-details">
-        <summary>network &amp; multi-laptop</summary>
-        <div class="net-body">
-          <label class="field">
-            controller base URL
-            <input id="base-url" spellcheck="false" autocapitalize="off" />
-          </label>
-          <div class="url-chips" id="url-chips"></div>
-
-          <form class="join-room-form" id="join-room-form">
-            <label class="field">
-              join another laptop's room
-              <div class="join-row">
-                <input
-                  id="join-room-input"
-                  maxlength="4"
-                  placeholder="CODE"
-                  spellcheck="false"
-                  autocapitalize="characters"
-                />
-                <button class="btn primary" type="submit">join</button>
-              </div>
-            </label>
-          </form>
-        </div>
-      </details>
 
       <p class="keys">
-        <strong>Keyboard:</strong> A/D move · W/Space jump · J attack · K block · L dash · U throw · Tab lobby
+        <strong>Controls:</strong> A/D move · W/Space jump &amp; double-jump · J attack · K parry/block · L dash (or wall-climb) · U throw · P pause
       </p>
     </aside>
 

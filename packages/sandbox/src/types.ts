@@ -56,6 +56,9 @@ export interface HudPlayerScore {
   readonly alive: boolean;
   readonly kind?: SeatKind;
   readonly color?: string;
+  readonly health?: number;
+  readonly maxHealth?: number;
+  readonly weapon?: string;
 }
 
 export interface HudSummary {

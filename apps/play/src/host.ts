@@ -10,10 +10,12 @@ import {
   neutralInput,
   RollbackSession,
   Simulation,
+  type HudPlayerScore,
   type HudSummary,
   type InputFrame,
   type RapierApi,
   type SeatEvent,
+  type SeatInfo,
   type SeatKind,
 } from '@colosseum/sandbox';
 import { createStickfight, type StickState } from '@colosseum/stickfight';
@@ -88,9 +90,21 @@ const canvas = byId<HTMLCanvasElement>('game');
 const scoresEl = byId('scores');
 const phasePill = byId('phase-pill');
 const bannerEl = byId('banner');
+const healthDockEl = byId('health-dock');
 const statusEl = byId('status');
 const metricsEl = byId('metrics');
+const pauseBtn = byId<HTMLButtonElement>('pause-btn');
+const pauseOverlayEl = byId('pause-overlay');
+const pauseSubtitleEl = byId('pause-subtitle');
+const resumeBtn = byId<HTMLButtonElement>('resume-btn');
+const restartMatchBtn = byId<HTMLButtonElement>('restart-match-btn');
+const pauseQrBtn = byId<HTMLButtonElement>('pause-qr-btn');
+const backToLobbyBtn = byId<HTMLButtonElement>('back-to-lobby-btn');
+const lobbyBackdropEl = byId('lobby-backdrop');
 const drawerEl = byId('drawer');
+const lobbySubtitleEl = byId('lobby-subtitle');
+const lobbyFooterEl = byId('lobby-footer');
+const startMatchBtn = byId<HTMLButtonElement>('start-match-btn');
 const toggleDrawerBtn = byId<HTMLButtonElement>('toggle-drawer');
 const closeDrawerBtn = byId<HTMLButtonElement>('close-drawer');
 const drawerToggleLabel = byId('drawer-toggle-label');
@@ -118,10 +132,14 @@ let rollback: RollbackSession<StickState> | null = null;
 let socket: WebSocket | null = null;
 
 let roomCode = '';
+let roomSeed = 1;
+let matchNumber = 0;
 let myNodeId = '';
 let primaryNodeId = '';
 let peerNodes = new Set<string>();
 let awaitingSnapshot = false;
+let inLobby = true;
+let paused = false;
 let cssWidth = 0;
 let cssHeight = 0;
 let baseUrl = location.origin;
@@ -147,9 +165,50 @@ function isLoopbackUrl(url: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(url);
 }
 
+function syncOverlayUI(): void {
+  drawerEl.classList.toggle('mode-lobby', inLobby);
+  closeDrawerBtn.classList.toggle('hidden', inLobby);
+  lobbyFooterEl.classList.toggle('hidden', !inLobby);
+  pauseBtn.classList.toggle('hidden', inLobby);
+  pauseBtn.classList.toggle('active', paused);
+  pauseOverlayEl.classList.toggle('hidden', inLobby || !paused);
+  lobbySubtitleEl.textContent = inLobby
+    ? 'gather fighters, then start when everyone is ready'
+    : 'scan QR to drop in mid-match or manage bots';
+
+  if (inLobby) {
+    drawerEl.classList.add('open');
+    lobbyBackdropEl.classList.add('open');
+    drawerToggleLabel.textContent = 'LOBBY';
+  } else {
+    lobbyBackdropEl.classList.remove('open');
+    const isOpen = drawerEl.classList.contains('open');
+    drawerToggleLabel.textContent = isOpen ? 'HIDE' : 'QR';
+  }
+
+  if (paused && rollback) {
+    const summary = rollback.sim.module.hud?.(rollback.sim.state);
+    pauseSubtitleEl.textContent =
+      [summary?.arena, summary?.phase].filter(Boolean).join(' · ') || 'MATCH ON HOLD';
+  }
+}
+
 function setDrawerOpen(open: boolean): void {
+  if (inLobby) return;
   drawerEl.classList.toggle('open', open);
   drawerToggleLabel.textContent = open ? 'HIDE' : 'QR';
+}
+
+function updateStartButton(): void {
+  const count = seatRegistry.size;
+  startMatchBtn.disabled = count === 0;
+  if (count === 0) {
+    startMatchBtn.textContent = 'join with a phone or add a bot';
+  } else if (count === 1) {
+    startMatchBtn.textContent = 'start practice (1 fighter)';
+  } else {
+    startMatchBtn.textContent = `start match (${count} fighters)`;
+  }
 }
 
 function setStatus(text: string): void {
@@ -194,6 +253,7 @@ function renderSeatList(): void {
   toggleKeyboardButton.textContent =
     keyboardSeat !== null ? 'leave keyboard' : '+ keyboard';
   toggleKeyboardButton.classList.toggle('active', keyboardSeat !== null);
+  updateStartButton();
 
   if (sorted.length === 0) {
     seatsEl.innerHTML =
@@ -259,13 +319,23 @@ function renderSeatList(): void {
   }
 }
 
-function initSimulation(seed: number): void {
+function sortedRosterFromRegistry(): SeatInfo[] {
+  return Array.from(seatRegistry.values())
+    .sort((a, b) => a.seat - b.seat)
+    .map((meta) => ({
+      seat: meta.seat,
+      kind: meta.kind,
+      label: meta.label,
+    }));
+}
+
+function initSimulation(seed: number, roster: readonly SeatInfo[] = []): void {
   if (!rapierApi) return;
   rollback?.sim.destroy();
   const sim = new Simulation<StickState>({
     rapier: rapierApi,
     module: createStickfight(),
-    roster: [],
+    roster,
     seed,
     history: 240,
   });
@@ -275,8 +345,65 @@ function initSimulation(seed: number): void {
   lastMetricsTick = -1;
 }
 
+function startMatch(broadcast: boolean, explicitSeed?: number): void {
+  if (seatRegistry.size === 0) return;
+  matchNumber += 1;
+  const seed =
+    explicitSeed ?? ((roomSeed + matchNumber * 997) >>> 0 || 1);
+  inLobby = false;
+  paused = false;
+  latchedButtons.clear();
+  keys.clear();
+  drawerEl.classList.remove('open');
+  initSimulation(seed, sortedRosterFromRegistry());
+  syncOverlayUI();
+  setStatus(
+    seatRegistry.size === 1
+      ? 'practice started · press P to pause'
+      : `match started (${seatRegistry.size} fighters) · press P to pause`,
+  );
+  if (broadcast && peerNodes.size > 1) {
+    sendJSON({ type: 'match-control', to: '*', action: 'start', seed });
+  }
+}
+
+function setPaused(next: boolean, broadcast: boolean): void {
+  if (inLobby || paused === next) return;
+  paused = next;
+  if (paused) {
+    keys.clear();
+    latchedButtons.clear();
+    setDrawerOpen(false);
+    setStatus('match paused');
+  } else {
+    setStatus('match resumed');
+  }
+  syncOverlayUI();
+  if (broadcast && peerNodes.size > 1) {
+    sendJSON({
+      type: 'match-control',
+      to: '*',
+      action: paused ? 'pause' : 'resume',
+    });
+  }
+}
+
+function returnToLobby(broadcast: boolean): void {
+  inLobby = true;
+  paused = false;
+  keys.clear();
+  latchedButtons.clear();
+  initSimulation(roomSeed, []);
+  syncOverlayUI();
+  renderSeatList();
+  setStatus(`room ${roomCode || 'local'} lobby · start when ready`);
+  if (broadcast && peerNodes.size > 1) {
+    sendJSON({ type: 'match-control', to: '*', action: 'lobby' });
+  }
+}
+
 function emitSeatEvent(event: SeatEvent, broadcast: boolean): void {
-  if (!rollback) return;
+  if (!rollback || inLobby) return;
   const lead = peerNodes.size > 1 ? 2 : 0;
   const eventTick = rollback.sim.tick + lead;
   rollback.scheduleSeatEvent(eventTick, event);
@@ -311,6 +438,21 @@ function receiveControllerFrame(
     const delta = (frame.seq - prev.seq) & 0xffff;
     if (delta === 0 || delta >= 0x8000) return;
   }
+  const prevButtons = prev?.frame.buttons ?? 0;
+  const startEdge = ((frame.buttons & ~prevButtons) & BTN_START) !== 0;
+
+  if (inLobby) {
+    latestControllerInput.set(seat, {
+      frame,
+      seq: frame.seq,
+      at: performance.now(),
+    });
+    if (startEdge && seatRegistry.size > 0) {
+      startMatch(true);
+    }
+    return;
+  }
+
   // Latch any pressed button bit until the next simulation tick consumes it so
   // fast taps between 60 Hz ticks are never dropped.
   if (frame.buttons !== 0) {
@@ -448,7 +590,12 @@ async function handleSignal(message: SignalMessage): Promise<void> {
       renderQr();
 
       const seed = typeof message.seed === 'number' ? message.seed : 1;
-      initSimulation(seed);
+      roomSeed = seed;
+      matchNumber = 0;
+      inLobby = true;
+      paused = false;
+      initSimulation(seed, []);
+      syncOverlayUI();
 
       const initialSeats: RouterSeatRecord[] = message.seats ?? [];
       for (const rec of initialSeats) {
@@ -462,17 +609,35 @@ async function handleSignal(message: SignalMessage): Promise<void> {
       } else {
         awaitingSnapshot = false;
         for (const rec of initialSeats) {
-          emitSeatEvent(
-            { type: 'join', seat: rec.seat, kind: rec.kind, label: rec.label },
-            false,
-          );
           if (rec.peerId && rec.ownerNode === myNodeId) {
             void linkController(rec.peerId, rec.seat);
           }
         }
-        setStatus(`room ${roomCode} ready · scan QR to join`);
+        setStatus(`room ${roomCode} lobby · scan QR and start when ready`);
       }
       renderSeatList();
+      break;
+    }
+
+    case 'match-control': {
+      switch (message.action) {
+        case 'start':
+        case 'restart':
+          startMatch(
+            false,
+            typeof message.seed === 'number' ? message.seed : undefined,
+          );
+          break;
+        case 'pause':
+          setPaused(true, false);
+          break;
+        case 'resume':
+          setPaused(false, false);
+          break;
+        case 'lobby':
+          returnToLobby(false);
+          break;
+      }
       break;
     }
 
@@ -497,14 +662,23 @@ async function handleSignal(message: SignalMessage): Promise<void> {
     case 'snapshot-req': {
       if (!rollback || !message.from) return;
       const wire = encodeSnapshot(rollback.exportSnapshot());
-      sendJSON({ type: 'snapshot-res', to: message.from, snapshot: wire });
+      sendJSON({
+        type: 'snapshot-res',
+        to: message.from,
+        snapshot: wire,
+        lobby: inLobby,
+        paused,
+      });
       break;
     }
 
     case 'snapshot-res': {
       if (!rollback || !message.snapshot) return;
       rollback.importSnapshot(decodeSnapshot<StickState>(message.snapshot));
+      inLobby = Boolean(message.lobby);
+      paused = Boolean(message.paused);
       awaitingSnapshot = false;
+      syncOverlayUI();
       setStatus(`synced at tick ${rollback.sim.tick} (${peerNodes.size} laptops)`);
       break;
     }
@@ -768,36 +942,126 @@ function stepSimulation(): void {
   }
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const RING_RADIUS = 32;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function renderHealthDock(scores: readonly HudPlayerScore[]): void {
+  const show = !inLobby && scores.length > 0;
+  healthDockEl.classList.toggle('hidden', !show);
+  if (!show) {
+    healthDockEl.innerHTML = '';
+    return;
+  }
+
+  healthDockEl.innerHTML = '';
+  for (const item of scores) {
+    const maxHp = Math.max(1, item.maxHealth ?? 220);
+    const hp = item.alive ? Math.max(0, Math.min(maxHp, item.health ?? maxHp)) : 0;
+    const frac = hp / maxHp;
+    const baseColor = item.color ?? seatColor(item.seat);
+    const ringColor = item.alive && frac <= 0.3 ? '#d62828' : baseColor;
+
+    const card = document.createElement('div');
+    card.className = item.alive ? 'hp-ring-item' : 'hp-ring-item dead';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'hp-ring-wrap';
+
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'hp-ring-svg');
+    svg.setAttribute('viewBox', '0 0 80 80');
+
+    const track = document.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('class', 'hp-ring-track');
+    track.setAttribute('cx', '40');
+    track.setAttribute('cy', '40');
+    track.setAttribute('r', String(RING_RADIUS));
+
+    const fill = document.createElementNS(SVG_NS, 'circle');
+    fill.setAttribute('class', 'hp-ring-fill');
+    fill.setAttribute('cx', '40');
+    fill.setAttribute('cy', '40');
+    fill.setAttribute('r', String(RING_RADIUS));
+    fill.setAttribute('stroke', ringColor);
+    fill.setAttribute('stroke-dasharray', RING_CIRCUMFERENCE.toFixed(2));
+    fill.setAttribute(
+      'stroke-dashoffset',
+      (RING_CIRCUMFERENCE * (1 - frac)).toFixed(2),
+    );
+
+    svg.append(track, fill);
+
+    const center = document.createElement('div');
+    center.className = 'hp-ring-center';
+
+    const name = document.createElement('span');
+    name.className = 'hp-ring-name';
+    name.style.color = baseColor;
+    name.textContent = item.label;
+
+    const val = document.createElement('span');
+    val.className = 'hp-ring-val';
+    val.textContent = item.alive ? String(hp) : 'KO';
+
+    center.append(name, val);
+
+    const badge = document.createElement('span');
+    badge.className = 'hp-ring-score';
+    badge.textContent = String(item.score);
+
+    wrap.append(svg, center, badge);
+    card.append(wrap);
+
+    if (item.alive && item.weapon) {
+      const wep = document.createElement('span');
+      wep.className = 'hp-ring-weapon';
+      wep.textContent = item.weapon;
+      card.append(wep);
+    }
+
+    healthDockEl.append(card);
+  }
+}
+
 function renderHud(): void {
   if (!rollback) return;
   const sim = rollback.sim;
   const summary: HudSummary | undefined = sim.module.hud?.(sim.state);
 
   if (summary) {
-    const hudKey = JSON.stringify(summary);
+    const hudKey = `${inLobby ? 'L' : 'G'}:${paused ? 'P' : 'R'}:${JSON.stringify(summary)}`;
     if (hudKey !== lastHudKey) {
       lastHudKey = hudKey;
       scoresEl.innerHTML = '';
-      for (const item of summary.scores) {
-        const chip = document.createElement('div');
-        chip.className = item.alive ? 'score-chip' : 'score-chip dead';
-        const dot = document.createElement('span');
-        dot.className = 'score-dot';
-        dot.style.background = item.color ?? seatColor(item.seat);
-        const name = document.createElement('span');
-        name.textContent = item.label;
-        const val = document.createElement('span');
-        val.className = 'score-val';
-        val.textContent = String(item.score);
-        chip.append(dot, name, val);
-        scoresEl.append(chip);
+      if (!inLobby) {
+        for (const item of summary.scores) {
+          const chip = document.createElement('div');
+          chip.className = item.alive ? 'score-chip' : 'score-chip dead';
+          const dot = document.createElement('span');
+          dot.className = 'score-dot';
+          dot.style.background = item.color ?? seatColor(item.seat);
+          const name = document.createElement('span');
+          name.textContent = item.label;
+          const val = document.createElement('span');
+          val.className = 'score-val';
+          val.textContent = String(item.score);
+          chip.append(dot, name, val);
+          scoresEl.append(chip);
+        }
       }
 
-      const pillText = [summary.arena, summary.phase].filter(Boolean).join(' · ');
+      renderHealthDock(summary.scores);
+
+      const pillText = inLobby
+        ? [summary.arena, 'LOBBY'].filter(Boolean).join(' · ')
+        : paused
+          ? [summary.arena, 'PAUSED'].filter(Boolean).join(' · ')
+          : [summary.arena, summary.phase].filter(Boolean).join(' · ');
       phasePill.textContent = pillText;
       phasePill.classList.toggle('hidden', pillText === '');
 
-      if (summary.banner) {
+      if (!inLobby && !paused && summary.banner) {
         bannerEl.classList.remove('hidden');
         bannerEl.innerHTML = '';
         const card = document.createElement('div');
@@ -859,12 +1123,14 @@ function loop(now: number): void {
   const elapsed = Math.min(100, now - lastTime);
   lastTime = now;
 
-  if (rollback && !awaitingSnapshot) {
+  if (rollback && !awaitingSnapshot && !paused) {
     accumulator += elapsed;
     while (accumulator >= STEP_MS) {
       stepSimulation();
       accumulator -= STEP_MS;
     }
+  } else {
+    accumulator = 0;
   }
 
   draw(accumulator / STEP_MS);
@@ -969,16 +1235,38 @@ function wireControls(): void {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
       return;
     }
+    const key = event.key.toLowerCase();
     if (event.key === 'Tab') {
       event.preventDefault();
-      setDrawerOpen(!drawerEl.classList.contains('open'));
+      if (!inLobby) setDrawerOpen(!drawerEl.classList.contains('open'));
       return;
     }
-    if (event.key === 'Escape' && drawerEl.classList.contains('open')) {
-      setDrawerOpen(false);
+    if (event.key === 'Escape') {
+      if (!inLobby && drawerEl.classList.contains('open')) {
+        setDrawerOpen(false);
+        return;
+      }
+      if (!inLobby) {
+        event.preventDefault();
+        setPaused(!paused, true);
+      }
       return;
     }
-    const key = event.key.toLowerCase();
+    if (key === 'p' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (!inLobby) {
+        event.preventDefault();
+        setPaused(!paused, true);
+      }
+      return;
+    }
+    if (inLobby) {
+      if (event.key === 'Enter' && seatRegistry.size > 0) {
+        event.preventDefault();
+        startMatch(true);
+      }
+      return;
+    }
+    if (paused) return;
     if (!CONTROL_KEYS.has(key)) return;
     if (key.startsWith('arrow') || key === ' ') event.preventDefault();
     keys.add(key);
@@ -993,7 +1281,32 @@ function wireControls(): void {
     keys.clear();
   });
 
+  startMatchBtn.addEventListener('click', () => {
+    startMatch(true);
+  });
+
+  pauseBtn.addEventListener('click', () => {
+    setPaused(!paused, true);
+  });
+
+  resumeBtn.addEventListener('click', () => {
+    setPaused(false, true);
+  });
+
+  restartMatchBtn.addEventListener('click', () => {
+    startMatch(true);
+  });
+
+  pauseQrBtn.addEventListener('click', () => {
+    setDrawerOpen(true);
+  });
+
+  backToLobbyBtn.addEventListener('click', () => {
+    returnToLobby(true);
+  });
+
   toggleDrawerBtn.addEventListener('click', () => {
+    if (inLobby) return;
     setDrawerOpen(!drawerEl.classList.contains('open'));
   });
   closeDrawerBtn.addEventListener('click', () => setDrawerOpen(false));
@@ -1040,6 +1353,7 @@ function wireControls(): void {
 
 async function start(): Promise<void> {
   setStatus('loading deterministic physics…');
+  syncOverlayUI();
   renderQr();
   renderSeatList();
   wireControls();
