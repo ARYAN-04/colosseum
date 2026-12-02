@@ -174,8 +174,6 @@ function fireRanged(ctx: Ctx, f: FighterState): void {
   }
 }
 
-/** Arc test helpers -------------------------------------------------------- */
-
 function attackOrigin(f: FighterState): { x: number; y: number } {
   return { x: f.x + f.facing * 0.05, y: f.y + BODY.shoulderY - 0.05 };
 }

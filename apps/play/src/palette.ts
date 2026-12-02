@@ -15,7 +15,6 @@ const CURATED = [
 export function seatColor(seat: number): string {
   const idx = Math.abs(seat);
   if (idx < CURATED.length) return CURATED[idx]!;
-  // Golden-angle hue stepping keeps arbitrary seat counts visually distinct.
   const hue = Math.round((idx * 137.508) % 360);
   return `hsl(${hue} 72% 38%)`;
 }

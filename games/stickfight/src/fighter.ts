@@ -1,5 +1,4 @@
 import {
-  clamp,
   dcos,
   dsin,
   type RapierApi,
@@ -138,7 +137,6 @@ export function createFighter(
     pickupLockUntil: -1,
     respawnAt: -1,
     deathTick: -999,
-    scarf: [x, y + 0.6, x, y + 0.6, x, y + 0.6],
     trail: [],
     bot: null,
   };
@@ -201,7 +199,6 @@ export function spawnFighter(
   f.weapon = '';
   f.ammo = 0;
   f.respawnAt = -1;
-  f.scarf = [x, y + 0.6, x, y + 0.6, x, y + 0.6];
   f.trail = [];
 }
 
@@ -421,25 +418,4 @@ export function terrainRay(
   const hit = phys.world.castRayAndGetNormal(ray, len, true, undefined, TERRAIN_QUERY);
   if (!hit) return null;
   return { t: hit.timeOfImpact / len, nx: hit.normal.x, ny: hit.normal.y };
-}
-
-/** Updates scarf tail points (render-only flair, but simulated deterministically). */
-export function updateScarf(f: FighterState, tick: number): void {
-  let px = f.x - f.faceBlend * 0.12;
-  let py = f.y + BODY.headY + 0.04;
-  const wave = dsin(tick * 0.35 + f.seat) * 0.12;
-  let dx = -(f.vx * 0.09 + f.facing * 1.1);
-  let dy = -f.vy * 0.05 - 0.2 + wave;
-  const len = Math.sqrt(dx * dx + dy * dy) || 1;
-  dx /= len;
-  dy /= len;
-  for (let i = 0; i < 3; i++) {
-    const tx = px + dx * 0.2;
-    const ty = py + dy * 0.2 - i * 0.02;
-    const k = i * 2;
-    f.scarf[k] = clamp(f.scarf[k]! + (tx - f.scarf[k]!) * 0.55, tx - 0.5, tx + 0.5);
-    f.scarf[k + 1] = clamp(f.scarf[k + 1]! + (ty - f.scarf[k + 1]!) * 0.55, ty - 0.5, ty + 0.5);
-    px = f.scarf[k]!;
-    py = f.scarf[k + 1]!;
-  }
 }

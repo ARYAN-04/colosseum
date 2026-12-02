@@ -723,7 +723,6 @@ export function drawFighter(
 
   const legLen = 0.36;
   const armLen = 0.3;
-  // World y-up: positive bend curves knees forward (+dir) and negative bends elbows down/back (-dir).
   const bLeg = solveIK(hipX, hipY, bFootX, bFootY, legLen, legLen, dir);
   const fLeg = solveIK(hipX, hipY, fFootX, fFootY, legLen, legLen, dir);
   const bArm = solveIK(shX, shY, bHandX, bHandY, armLen, armLen, -dir);

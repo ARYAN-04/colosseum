@@ -16,7 +16,7 @@ import {
   type Ctx,
 } from './combat';
 import { BODY, MOVE } from './constants';
-import { sense, updateScarf } from './fighter';
+import { sense } from './fighter';
 import { addEffect, dust } from './fx';
 import type { FighterState } from './types';
 
@@ -94,7 +94,6 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
     let dx = f.moveX;
     let dy = -f.moveY;
     if (!f.grounded && nearWall !== 0 && f.moveX * nearWall >= -0.15 && dy >= -0.25) {
-      // Dashing while hugging a wall climbs straight up the wall for recovery.
       dx = -nearWall * 0.2;
       dy = 0.98;
       f.airJumpsLeft = 1;
@@ -176,7 +175,6 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
           f.facing = nearWall > 0 ? -1 : 1;
           f.controlLockUntil = tick + MOVE.wallLockTicks;
         } else {
-          // Climb straight up the wall so players can recover onto ledges.
           vx = -nearWall * MOVE.wallClimbX;
           vy = MOVE.wallClimbY;
           f.controlLockUntil = tick + MOVE.wallClimbLockTicks;
@@ -262,6 +260,5 @@ export function driveFighter(ctx: Ctx, f: FighterState, input: InputFrame): numb
   if (f.grounded) f.runPhase += Math.abs(vx - surfVx) * ctx.dt * 2.4;
   f.vx = vx;
   f.vy = vy;
-  updateScarf(f, tick);
   return f.groundCollider;
 }

@@ -428,7 +428,6 @@ func (s *server) leaveNodeLocked(r *room, node *peer) {
 	}
 	delete(r.nodes, node.id)
 
-	// Release non-controller seats (keyboard/bots) owned by this node.
 	for seat, rec := range r.seats {
 		if rec.OwnerNode == node.id && rec.PeerID == "" {
 			delete(r.seats, seat)
@@ -797,7 +796,6 @@ func (s *server) relayFromController(from *peer, data []byte, messageType int) {
 		return
 	}
 	if messageType == websocket.BinaryMessage {
-		// Echo tiny ping frames directly so controllers can measure WS RTT.
 		if len(data) == 5 && data[0] == binPing {
 			from.enqueue(websocket.BinaryMessage, data)
 			return

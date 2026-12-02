@@ -235,7 +235,6 @@ function attachChannel(next: RTCDataChannel): void {
   next.onclose = () => {
     if (channel === next) channel = null;
     if (socket?.readyState === WebSocket.OPEN) {
-      // Seamless fallback to WebSocket binary frames if WebRTC drops.
       setTransport('ws');
     } else {
       setTransport('idle');
@@ -446,7 +445,6 @@ function wirePad(): void {
       moveX = 0;
       moveY = 0;
     } else {
-      // Saturate full deflection at 75% stick travel for snappy touch response.
       const boost = Math.min(1, (mag - 0.08) / 0.67) / mag;
       moveX = Math.max(-1, Math.min(1, x * boost));
       moveY = Math.max(-1, Math.min(1, y * boost));

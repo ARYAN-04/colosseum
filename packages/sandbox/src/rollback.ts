@@ -202,7 +202,6 @@ export class RollbackSession<S> {
   private predictForSeat(tick: number, seat: number): InputFrame {
     const exact = this.confirmedInputs.get(tick)?.get(seat);
     if (exact) return exact;
-    // Search backward for the latest confirmed input for this seat.
     for (let t = tick - 1; t >= this.sim.oldestSnapshotTick; t--) {
       const prior = this.confirmedInputs.get(t)?.get(seat);
       if (prior) return prior;
@@ -214,8 +213,6 @@ export class RollbackSession<S> {
     const tick = this.sim.tick;
     const events = this.confirmedEvents.get(tick) ?? [];
 
-    // Compute the seats that will be active on this tick so predictions cover
-    // freshly joined seats too.
     const activeSeats = new Set<number>();
     for (const entry of this.sim.roster) activeSeats.add(entry.seat);
     for (const event of events) {

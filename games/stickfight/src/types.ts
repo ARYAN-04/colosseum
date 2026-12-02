@@ -131,7 +131,6 @@ export interface FighterState {
 
   respawnAt: number;
   deathTick: number;
-  scarf: number[];
   trail: number[];
   bot: BotState | null;
 }
